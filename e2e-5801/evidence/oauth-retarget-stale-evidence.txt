@@ -1,0 +1,14 @@
+Release: goat2-v0.1.0-nightly.20261213.1 (868bcae59b7c62c678e97236722f6f97f0fc9038)
+Probe: signed-in OAuth MCP server URL retarget, repeated twice with disposable loopback fixture only.
+
+First reproduction:
+- before retarget: revokes=0, oauth records=1
+- after URL edit /mcp -> /mcp-retargeted: revokes=2, oauth records=0
+- Settings still displayed: "Signed in with 127.0.0.1:8866. Every agent reaches this server through GOAT." with a Sign out button
+
+Second reproduction:
+- before retarget: revokes=2, oauth records=1
+- after URL edit /mcp -> /mcp-retargeted-two: revokes=4, oauth records=0
+- Settings still displayed the same signed-in copy and Sign out button
+
+No real credentials, tokens, or third-party providers were used. Token values are intentionally omitted.
