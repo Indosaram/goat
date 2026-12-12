@@ -112,6 +112,30 @@ fn new_folders_classify_and_v2_paths_are_unchanged() {
 }
 
 #[test]
+fn list_files_keeps_valid_pages_alongside_invalid_utf8() {
+    let dir = TempDir::new().unwrap();
+    let mut store = MemoryStore::open(dir.path(), "dev-a").unwrap();
+    store.write_file(edit("USER.md", "# User\n")).unwrap();
+    fs::create_dir_all(dir.path().join("projects")).unwrap();
+    let corrupt = "projects/invalid-utf8.md";
+    let bytes = b"# Invalid UTF-8\n- before \xff\xfe after\n";
+    fs::write(dir.path().join(corrupt), bytes).unwrap();
+
+    let listed = store.list_files(None, false).unwrap();
+    assert!(listed.iter().any(|entry| entry.path == "USER.md"));
+    let unreadable = listed.iter().find(|entry| entry.path == corrupt).unwrap();
+    assert_eq!(unreadable.bytes, bytes.len() as u64);
+    assert_eq!(
+        unreadable.subtitle.as_deref(),
+        Some("Unreadable · Invalid UTF-8")
+    );
+    assert!(matches!(
+        store.read_file(corrupt, false),
+        Err(MemoryError::Io(err)) if err.kind() == std::io::ErrorKind::InvalidData
+    ));
+}
+
+#[test]
 fn list_files_includes_new_folders_with_entity_kind() {
     let dir = TempDir::new().unwrap();
     let mut store = MemoryStore::open(dir.path(), "dev-a").unwrap();

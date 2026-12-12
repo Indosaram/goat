@@ -224,32 +224,44 @@ impl MemoryStore {
         conflicts_by_slug: &BTreeMap<String, Vec<String>>,
     ) -> Result<Option<MemoryFileEntry>, MemoryError> {
         let (info, abs) = resolve_logical_path(&self.root, logical_path)?;
-        let Some(content) = safe_read_to_string(&self.root, Path::new(&info.path))? else {
-            return Ok(None);
+        let bytes = match fs::read(&abs) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err.into()),
         };
-        let fm = parse_frontmatter(&content);
         let slug = path_to_slug(&info.path);
         let has_conflict = conflicts_by_slug.get(&slug).is_some_and(|v| !v.is_empty());
-        let labels = labels::derive_file_labels(&info.path, &content);
 
-        Ok(Some(MemoryFileEntry {
+        let mut entry = MemoryFileEntry {
             path: info.path,
             kind: info.kind,
-            bytes: content.len() as u64,
-            revision: revision_for(content.as_bytes()),
+            bytes: bytes.len() as u64,
+            revision: revision_for(&bytes),
             updated_at: file_mtime_rfc3339(&abs),
             synced: info.synced,
             virtual_merged: false,
             has_conflict,
-            provenance: fm.provenance().map(str::to_owned),
-            title: labels.title,
-            subtitle: labels.subtitle,
-            summary: labels.summary,
-            entity_kind: (info.kind == MemoryFileKind::Entity)
+            provenance: None,
+            title: None,
+            subtitle: None,
+            summary: None,
+            entity_kind: None,
+        };
+        if let Ok(content) = std::str::from_utf8(&bytes) {
+            let fm = parse_frontmatter(content);
+            let labels = labels::derive_file_labels(&entry.path, content);
+            entry.provenance = fm.provenance().map(str::to_owned);
+            entry.title = labels.title;
+            entry.subtitle = labels.subtitle;
+            entry.summary = labels.summary;
+            entry.entity_kind = (entry.kind == MemoryFileKind::Entity)
                 .then(|| fm.kind().map(str::to_owned))
                 .flatten()
-                .filter(|k| k != "entity"),
-        }))
+                .filter(|k| k != "entity");
+        } else {
+            entry.subtitle = Some("Unreadable · Invalid UTF-8".to_owned());
+        }
+        Ok(Some(entry))
     }
 
     pub(super) fn collect_conflicts_by_slug(

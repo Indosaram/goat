@@ -63,6 +63,34 @@ describe("memoryFileRowLabel", () => {
 });
 
 describe("MemoryFileTree labels", () => {
+  it("keeps readable files visible alongside an unreadable entry", () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    cleanups.push(() => {
+      act(() => root.unmount());
+      container.remove();
+    });
+    const corruptPath = "projects/invalid-utf8.md";
+    act(() => root.render(
+      <MemoryFileTree
+        files={[
+          entry("USER.md", { kind: "l1" }),
+          entry(corruptPath, { subtitle: "Unreadable · Invalid UTF-8" }),
+        ]}
+        selectedPath={null}
+        loading={false}
+        expandedFolders={new Set(["projects"])}
+        onToggleFolder={() => undefined}
+        onSelectFile={() => undefined}
+      />,
+    ));
+    expect(container.querySelector('[data-memory-file-item="USER.md"]')).not.toBeNull();
+    const unreadable = container.querySelector(`[data-memory-file-item="${corruptPath}"]`);
+    expect(unreadable?.textContent).toContain("Unreadable · Invalid UTF-8");
+    expect(container.querySelector("[data-memory-tree-empty]")).toBeNull();
+  });
+
   it("shows titles first and the raw path as tooltip and second line", () => {
     const container = document.createElement("div");
     document.body.appendChild(container);
