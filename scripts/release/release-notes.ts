@@ -52,6 +52,7 @@ export function renderReleaseNotes(input: {
     "",
     "`SHA256SUMS` is signed with the release Ed25519 key, published beside it as the `release-public-key.pem`",
     "asset. The signature is raw Ed25519, so `openssl` needs the `-rawin` flag:",
+    "Cross-check the key against the copy committed in the source repository (`apps/desktop/resources/release-public-key.pem`)",
     "",
     "```bash",
     "openssl base64 -d -in SHA256SUMS.sig -out sums.sig.bin",
