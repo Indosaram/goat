@@ -20,6 +20,7 @@ import type { HostClient } from "../host/client.ts";
 import type { VcsListRefsResult } from "@goat2/contracts-rs";
 import type { DiffList, DiffScope } from "../host/wire.ts";
 import type { Goat2GitDiffFileContentsInput } from "../lib/diffFileContents.ts";
+import { isBusyDiffError } from "../timeline/backgroundDiff.ts";
 import { useTimelineThreadId } from "../timeline/threadContext.ts";
 
 /** What GOAT 2 adds to a v1 preview input: which thread and which Changes scope (PRD part3/diff.md section 3). */
@@ -196,17 +197,33 @@ function query<I, A>(
   return (target: Target<I>) => family(JSON.stringify(target));
 }
 
+const BUSY_RETRY_DELAYS_MS = [100, 200] as const;
+
+// The host marks diff-read backpressure retryable; never show that transient implementation detail as a failure.
+async function withBusyRetry<A>(read: () => Promise<A>): Promise<A> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await read();
+    } catch (error) {
+      if (!isBusyDiffError(error) || attempt >= BUSY_RETRY_DELAYS_MS.length) throw error;
+      await new Promise<void>((resolve) => setTimeout(resolve, BUSY_RETRY_DELAYS_MS[attempt]));
+    }
+  }
+}
+
 async function readPreview(input: Goat2ReviewPreviewInput): Promise<ReviewDiffPreviewResult> {
   const client = host;
   if (!client) throw new Error("Not connected to the host.");
-  const list = await client.vcsDiff({
-    threadId: input.goat2.threadId,
-    scope: input.goat2.scope,
-    ...(input.goat2.runId ? { runId: input.goat2.runId } : {}),
-    ...(input.goat2.commitSha ? { commitSha: input.goat2.commitSha } : {}),
-    ...(input.goat2.baseRef ? { baseRef: input.goat2.baseRef } : {}),
-    ignoreWhitespace: input.ignoreWhitespace ?? true,
-  });
+  const list = await withBusyRetry(() =>
+    client.vcsDiff({
+      threadId: input.goat2.threadId,
+      scope: input.goat2.scope,
+      ...(input.goat2.runId ? { runId: input.goat2.runId } : {}),
+      ...(input.goat2.commitSha ? { commitSha: input.goat2.commitSha } : {}),
+      ...(input.goat2.baseRef ? { baseRef: input.goat2.baseRef } : {}),
+      ignoreWhitespace: input.ignoreWhitespace ?? true,
+    }),
+  );
   lists.set(listKey(input), list);
   for (const cb of listListeners) cb();
   return {
@@ -222,16 +239,20 @@ async function readPatch(input: PatchInput): Promise<ReviewDiffPreviewSource> {
   const list = input.preview ? lists.get(listKey(input.preview)) : undefined;
   const threadId = (input.preview as Goat2ReviewPreviewInput | undefined)?.goat2.threadId;
   if (!list?.from || !list.to || !threadId) throw new Error("Diff no longer available. Refresh the comparison.");
+  const from = list.from;
+  const to = list.to;
   const file = input.request.file;
   const stat = list.files.find((candidate) => candidate.path === file.path);
   const paths = file.previousPath ? [file.previousPath, file.path] : [file.path];
-  const patch = await client.vcsPatch({
-    threadId,
-    from: list.from,
-    to: list.to,
-    paths,
-    ignoreWhitespace: input.request.ignoreWhitespace ?? true,
-  });
+  const patch = await withBusyRetry(() =>
+    client.vcsPatch({
+      threadId,
+      from,
+      to,
+      paths,
+      ignoreWhitespace: input.request.ignoreWhitespace ?? true,
+    }),
+  );
   return {
     ...source({ ...list, files: stat ? [stat] : [] }),
     diff: patch.patch,
@@ -272,14 +293,17 @@ async function readDiffFileContents(
   const client = host;
   if (!client) throw new Error("Not connected to the host.");
   if (!input.goat2) throw new Error("Diff file contents are unavailable for this selection.");
-  const contents = await client.vcsDiffFileContents({
-    threadId: input.goat2.threadId,
-    from: input.goat2.from,
-    to: input.goat2.to,
-    oldPath: input.oldPath,
-    newPath: input.newPath,
-    changeType: input.changeType,
-  });
+  const goat2 = input.goat2;
+  const contents = await withBusyRetry(() =>
+    client.vcsDiffFileContents({
+      threadId: goat2.threadId,
+      from: goat2.from,
+      to: goat2.to,
+      oldPath: input.oldPath,
+      newPath: input.newPath,
+      changeType: input.changeType,
+    }),
+  );
   return {
     oldContents: contents.oldContents,
     newContents: contents.newContents,

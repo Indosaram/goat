@@ -70,5 +70,23 @@ describe("installReviewHost reconnect retry", () => {
     expect(h.vcsDiff).toHaveBeenCalledTimes(1);
     unmount();
   });
+
+  it("retries the host's retryable busy diff error instead of showing it as a failure", async () => {
+    const h = fakeClient();
+    h.setConnection("open");
+    h.vcsDiff
+      .mockRejectedValueOnce(new Error("too many diff reads in flight on this connection"))
+      .mockResolvedValueOnce({ state: "ready", files: [], from: "a", to: "b" });
+    const stopHost = installReviewHost(h.client);
+    const atom = reviewEnvironment.diffPreview({ environmentId: "goat2", input: input("t-busy-retry") } as never);
+    const unmount = appAtomRegistry.mount(atom);
+
+    await vi.waitFor(() => expect(AsyncResult.isSuccess(appAtomRegistry.get(atom))).toBe(true));
+    expect(h.vcsDiff).toHaveBeenCalledTimes(2);
+    expect(AsyncResult.isFailure(appAtomRegistry.get(atom))).toBe(false);
+
+    stopHost();
+    unmount();
+  });
 });
 
