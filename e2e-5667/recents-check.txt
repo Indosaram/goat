@@ -1,0 +1,3 @@
+Live verification digits established: True
+Recents snapshot contains the exact live SAS: True
+Only redacted image retained (two OCR passes checked)
