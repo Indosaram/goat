@@ -17,8 +17,9 @@ export function resolvePenPairingDeepLink(
   penParam: string | undefined,
   channel: PenBuildChannel | null,
 ): PenPairingDeepLink | null {
-  const trimmed = penParam?.trim() ?? "";
-  if (trimmed.length === 0) return null;
+  if (penParam === undefined) return null;
+  const trimmed = penParam.trim();
+  if (trimmed.length === 0) return { valid: false };
   if (isPenPairingQrPayload(trimmed)) {
     return { valid: true, payload: trimmed };
   }
