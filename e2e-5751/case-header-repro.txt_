@@ -1,0 +1,13 @@
+settings.json metadata header keys after second reproduction: ['X-Probe', 'x-probe']
+{"x-probe":"edit-probe, lower-probe-value","x-probe-all":["edit-probe, lower-probe-value"],"path":"/mcp"}
+{"x-probe":"edit-probe, lower-probe-value","x-probe-all":["edit-probe, lower-probe-value"],"path":"/mcp"}
+{"x-probe":"edit-probe, lower-probe-value","x-probe-all":["edit-probe, lower-probe-value"],"path":"/mcp"}
+{"x-probe":"edit-probe, lower-probe-value","x-probe-all":["edit-probe, lower-probe-value"],"path":"/mcp"}
+{"x-probe":"edit-probe, lower-probe-value","x-probe-all":["edit-probe, lower-probe-value"],"path":"/mcp"}
+{"method":"tools/call","id":2,"params":{"name":"echo","arguments":{"text":"CASE-HEADER-222"},"_meta":{"claudecode/toolUseId":"toolu_019e6CvfyEPs5QTMdJ3aFHYQ","progressToken":2}}}
+{"x-probe":"edit-probe, lower-probe-second","x-probe-all":["edit-probe, lower-probe-second"],"path":"/mcp"}
+{"x-probe":"edit-probe, lower-probe-second","x-probe-all":["edit-probe, lower-probe-second"],"path":"/mcp"}
+{"x-probe":"edit-probe, lower-probe-second","x-probe-all":["edit-probe, lower-probe-second"],"path":"/mcp"}
+{"x-probe":"edit-probe, lower-probe-second","x-probe-all":["edit-probe, lower-probe-second"],"path":"/mcp"}
+{"x-probe":"edit-probe, lower-probe-second","x-probe-all":["edit-probe, lower-probe-second"],"path":"/mcp"}
+{"method":"tools/call","id":2,"params":{"name":"echo","arguments":{"text":"CASE-HEADER-SECOND"},"_meta":{"claudecode/toolUseId":"toolu_01DDnKjiN799erYk2DaKiMWs","progressToken":2}}}
