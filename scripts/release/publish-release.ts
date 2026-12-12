@@ -11,6 +11,10 @@ import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 import * as NodeProcess from "node:process";
 
+import { normalizeHighlights, renderReleaseNotes } from "./release-notes.ts";
+
+export { normalizeHighlights, renderReleaseNotes };
+
 export type ReleaseChannel = "nightly" | "stable";
 export type FeedChannel = "nightly" | "latest";
 export type PublishOutcome = "published" | "already-published" | "dry-run";
@@ -273,16 +277,6 @@ export function gitBlobSha(bytes: Uint8Array): string {
   return NodeCrypto.createHash("sha1").update(header).update(bytes).digest("hex");
 }
 
-export function normalizeHighlights(
-  raw: string | readonly string[] | undefined,
-): readonly string[] {
-  if (raw === undefined) return [];
-  const items = typeof raw === "string" ? raw.split(/\r?\n/) : raw;
-  return items
-    .map((line) => line.trim().replace(/^[-*]\s+/, "").trim())
-    .filter((line) => line.length > 0);
-}
-
 export function validatePublishOptions(options: PublishCliOptions): void {
   if (!REPO_PATTERN.test(options.repo)) throw new PublishReleaseError("--repo must be owner/repository.");
   if (!options.dir || options.dir.trim().length === 0) throw new PublishReleaseError("--dir is required.");
@@ -423,45 +417,6 @@ export function readAndVerifyLocalReleaseAssets(input: {
     assets.push({ name: SHA256SUMS_MLDSA65_SIG_FILE, size: mldsaSigBytes.byteLength, sha256: sha256Hex(mldsaSigBytes) });
   }
   return assets;
-}
-
-export function renderReleaseNotes(input: {
-  readonly name: string;
-  readonly version: string;
-  readonly channel: ReleaseChannel;
-  readonly sha: string;
-  readonly tag: string;
-  readonly assets: readonly LocalReleaseAsset[];
-  readonly highlights?: string | readonly string[];
-}): string {
-  const shortSha = input.sha.slice(0, 12);
-  const lines: string[] = [
-    `# ${input.name}`,
-    "",
-    `- **Channel**: \`${input.channel}\``,
-    `- **Version**: \`${input.version}\``,
-    `- **Tag**: \`${input.tag}\``,
-    `- **Commit**: \`${input.sha}\` (\`${shortSha}\`)`,
-  ];
-  const highlights = normalizeHighlights(input.highlights);
-  if (highlights.length > 0) {
-    lines.push("", "### Highlights", "");
-    for (const item of highlights) lines.push(`- ${item}`);
-  }
-  lines.push("", "## Assets", "");
-  for (const asset of input.assets) lines.push(`- \`${asset.name}\` (${asset.size} bytes)`);
-  lines.push(
-    "",
-    "## Checksum Verification",
-    "",
-    "```bash",
-    "shasum -a 256 -c SHA256SUMS --ignore-missing",
-    "# or on Linux:",
-    "sha256sum -c SHA256SUMS --ignore-missing",
-    "```",
-    "",
-  );
-  return lines.join("\n");
 }
 
 function assertAllowedGitHubUrl(rawUrl: string): void {

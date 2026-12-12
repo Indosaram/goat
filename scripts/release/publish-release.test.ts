@@ -422,6 +422,10 @@ NodeTest.test("publishRelease dry-run renders ### Highlights, allows missing SHA
   NodeAssert.match(result.notes, /goat2-host-linux-x64\.tar\.gz/);
   NodeAssert.match(result.notes, /goat2-host-windows-arm64\.zip/);
   NodeAssert.match(result.notes, /SHA256SUMS\.sig/);
+  // Issue #5623: release notes must hand a newcomer the key asset name and the exact verification command.
+  NodeAssert.match(result.notes, /## Signature Verification/);
+  NodeAssert.match(result.notes, /release-public-key\.pem/);
+  NodeAssert.match(result.notes, /openssl pkeyutl -verify -pubin -inkey release-public-key\.pem -sigfile sums\.sig\.bin -rawin -in SHA256SUMS/);
 
   const unsignedDryDir = makeTempReleaseDir(t, "stable", STABLE_VERSION, TEST_SHA, {}, { includeSig: false });
   const unsignedDryResult = await publishRelease({

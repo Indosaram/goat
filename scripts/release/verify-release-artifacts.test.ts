@@ -844,14 +844,20 @@ describe("assembleReleaseArtifacts (P1-2, R2-P1-2, R2-P1-4, P2-2, 5 targets)", (
       const expectedHostKeys = ["darwin-arm64", "linux-x64", "linux-arm64", "windows-x64", "windows-arm64"];
       assert.deepEqual(Object.keys(assembled.hostFeed.archives).sort(), expectedHostKeys.sort());
 
-      // SHA256SUMS covers 15 files (excludes SHA256SUMS and SHA256SUMS.sig).
+      // SHA256SUMS covers 16 files (excludes SHA256SUMS and SHA256SUMS.sig).
       const sumsBytes = await readFile(assembled.sha256SumsPath);
       const sums = parseSha256Sums(sumsBytes.toString("utf8"));
-      assert.equal(sums.length, 15);
+      assert.equal(sums.length, 16);
       const names = sums.map((s) => s.name);
       assert.ok(names.includes("latest") && names.includes("latest.json") && names.includes("host-latest.json"));
       assert.ok(names.includes(releaseManifestFileName("stable", STABLE_VERSION, TEST_SHORT_SHA)));
       assert.ok(!names.includes("SHA256SUMS") && !names.includes("SHA256SUMS.sig"));
+
+      // Issue #5623: the Ed25519 release public key ships as a standalone asset covered by SHA256SUMS, so the
+      // SHA256SUMS.sig verification key is available without extracting any protected archive.
+      assert.ok(names.includes("release-public-key.pem"));
+      const publishedKey = await readFile(join(dir, "release-public-key.pem"), "utf8");
+      assert.equal(publishedKey, `${publicPem.trimEnd()}\n`);
 
       // R2-P1-4: SHA256SUMS.sig is written and verifies against the exact bytes of SHA256SUMS.
       assert.equal(assembled.sha256SumsSigPath, join(dir, "SHA256SUMS.sig"));
