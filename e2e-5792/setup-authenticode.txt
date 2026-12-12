@@ -1,0 +1,10 @@
+GOAT-2-nightly-0.1.0-nightly.20261213.1-868bcae59b7c-win-x64-setup.exe
+SHA-256 450ce3c3904c0b274d30e9bf8ccfd72c52c5968ddf4329a1dfc5bfb8f659ba61
+Matches .1 released checksums True
+Authenticode NotSigned Signer certificate present False
+PE Certificate Table offset 0 size 0
+GOAT-2-nightly-0.1.0-nightly.20261213.1-868bcae59b7c-win-arm64-setup.exe
+SHA-256 902bc68530e8cbf3ba93b94891574a89730c441ae5420e7b5ecc8e8d81d09494
+Matches .1 released checksums True
+Authenticode NotSigned Signer certificate present False
+PE Certificate Table offset 0 size 0
