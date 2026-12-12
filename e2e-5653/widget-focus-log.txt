@@ -1,0 +1,8 @@
+Warm positive control
+Usage [148,182][279,238]
+No provider on the selected environments reports subscription limits. [46,524][1034,866]
+Before widget tap at 17:52:12
+  mCurrentFocus=Window{36e4dd4 u0 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity}
+After widget tap at 17:52:17
+  mCurrentFocus=Window{36e4dd4 u0 com.google.android.apps.nexuslauncher/com.google.android.apps.nexuslauncher.NexusLauncherActivity}
+Tap to connect in GOAT [109,1365][382,1407]
