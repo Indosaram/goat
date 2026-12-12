@@ -208,6 +208,7 @@ function LocalMemorySettingsMain({ onOpenThread, initialTab = "overview", remote
       return;
     }
     const seq = ++fileReqSeq.current;
+    setActiveFile((file) => file?.path === selectedPath ? file : null);
     setFileLoading(true);
     setFileError(null);
     void memoryReadFile(client, { path: selectedPath, includeHistory: showHistory }, memoryTransport).then(

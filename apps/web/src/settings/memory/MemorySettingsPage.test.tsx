@@ -482,6 +482,33 @@ describe("Settings > Memory 3-Tab UI (Memory v2 + backward compatibility)", () =
     expect(container.textContent ?? "").not.toContain("—");
   });
 
+  it("clears the previous page when the newly selected file cannot be read", async () => {
+    const { container, v2Memory } = await renderV2ConnectedMemoryPage();
+    const handleCommand = v2Memory.handleCommand.bind(v2Memory);
+    vi.spyOn(v2Memory, "handleCommand").mockImplementation((command) => {
+      if (command.type === "memory_read_file" && command.path === "projects/goat2.md") {
+        return {
+          type: "command_result",
+          ok: false,
+          error: { code: "internal", reason: "io_error", message: "File has invalid UTF-8", retryable: false },
+        };
+      }
+      return handleCommand(command);
+    });
+
+    await act(async () => { findButtonContaining(container, "USER.md")!.click(); });
+    expect(container.querySelector("[data-memory-file-view]")).not.toBeNull();
+
+    await act(async () => { findButtonContaining(container, "goat2.md")!.click(); });
+    expect(container.querySelector("[data-settings-ld-detail] [role=alert]")?.textContent)
+      .toContain("File has invalid UTF-8");
+    expect(container.querySelector("[data-memory-file-view]")).toBeNull();
+
+    await act(async () => { findButtonContaining(container, "USER.md")!.click(); });
+    expect(container.querySelector("[data-settings-ld-detail] [role=alert]")).toBeNull();
+    expect(container.querySelector("[data-memory-file-view]")).not.toBeNull();
+  });
+
   it("exercises full Memory v2 commands end-to-end: History diff/revert, Remove vs Permanent Forget (.git warning), Dream banner & controls, Semantic & Bot isolation", async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, "clipboard", {
