@@ -1,0 +1,14 @@
+PASS interruption 1: sent 512 KiB of the signed-release archive before cutting the connection. Installer exited 1 (download refused); no active version, shims, or staging residue.
+PASS retry 1: signed goat2-v0.1.0-nightly.20261213.1 archive installed with a brackets prefix.
+FAIL long startup 1: the 299-unit plain data path failed. Installed host exited before readiness: goat2-host: thread store: card index: unable to open database file: <299-unit data dir>/cards.sqlite
+
+1 !== null
+
+PASS short startup control 1: the same host saved a thread in a short data path.
+PASS interruption 2: sent 512 KiB of the signed-release archive before cutting the connection. Installer exited 1 (download refused); no active version, shims, or staging residue.
+PASS retry 2: signed goat2-v0.1.0-nightly.20261213.1 archive installed with a brackets prefix.
+FAIL long startup 2: the 299-unit plain data path failed. Installed host exited before readiness: goat2-host: thread store: card index: unable to open database file: <299-unit data dir>/cards.sqlite
+
+1 !== null
+
+PASS short startup control 2: the same host saved a thread in a short data path.
