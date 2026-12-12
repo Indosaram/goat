@@ -1,0 +1,11 @@
+MAC-19 reproduction notes (secrets redacted)
+Build: goat2-v0.1.0-nightly.20261212.3 @ 41e5670357fad55acd4e924e289dfd165220ade7
+Machine: macOS 26.6.2 (25G83), arm64, hosted Apple VM, user devin.
+
+Setup: Claude Code 2.1.340 installed at ~/.local/bin/claude; `export ANTHROPIC_API_KEY=<redacted>` added to ~/.zshrc. No `launchctl setenv` value for ANTHROPIC_API_KEY.
+
+Finder/Dock launch, attempt 1: host process environment did not contain ANTHROPIC_API_KEY; Settings > Providers showed "Claude Needs sign-in".
+Terminal/direct launch control: launched the app executable with ANTHROPIC_API_KEY present; host process environment contained ANTHROPIC_API_KEY; Settings > Providers showed "Claude Ready".
+Finder/Dock launch, attempt 2: after quitting all app and host processes and relaunching with `open -a`, host process environment again did not contain ANTHROPIC_API_KEY; Settings > Providers again showed "Claude Needs sign-in".
+
+Current origin/goat2 checked at d4965afe33be5a89bd2a73057827bbfefd9cb7dd: LOGIN_SHELL_ENV_NAMES still lacks ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, and CLAUDE_CODE_OAUTH_TOKEN.
