@@ -1,0 +1,5 @@
+{"method": "notifications/cancelled", "id": null, "params": {"requestId": 0, "reason": "SdkError: Request timed out"}}
+{"method": "initialize", "id": "goat-lazy-proxy:init:2", "params": {"protocolVersion": "2025-11-25", "capabilities": {"roots": {"listChanged": true}, "elicitation": {"form": {}, "url": {}}}, "clientInfo": {"name": "claude-code", "title": "Claude Code", "version": "2.1.346", "description": "Anthropic's agentic coding tool", "websiteUrl": "https://claude.com/claude-code"}}}
+{"method": "notifications/initialized", "id": null, "params": null}
+{"method": "tools/call", "id": 2, "params": {"name": "echo", "arguments": {"text": "STALE-STDIO-001"}, "_meta": {"claudecode/toolUseId": "toolu_01Qq9BZ9susoA3zhQwMde3Ff", "progressToken": 2}}}
+{"method": "tools/list", "id": "goat-lazy-proxy:tools:2", "params": {}}
