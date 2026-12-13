@@ -299,13 +299,49 @@ fn release_terminal_preparation(host: &Host, child: &ThreadId) {
     let Some(card) = host.store().card(child) else {
         return;
     };
-    if super::watchdog::terminal_preparation(host, &card) {
-        release_if_never_started(host, child, super::watchdog::now_ms(), || {
-            host.store()
-                .card(child)
-                .is_some_and(|current| current.applied_seq == card.applied_seq)
-        });
+    if dismiss_card(host, &card, super::watchdog::now_ms()).is_some() {
+        super::watchdog::publish_rows(host);
     }
+}
+
+/// Dismiss only the exact local live entry and card inspected before reading the log.
+pub(crate) fn dismiss_card(
+    host: &Host,
+    card: &goat2_contracts::ThreadCard,
+    now: i64,
+) -> Option<bool> {
+    let entry = {
+        let book = book(host);
+        book.ledger
+            .entry_for_thread(&card.id)
+            .filter(|e| {
+                e.remote.is_none() && matches!(e.state, WorkState::Running | WorkState::Queued)
+            })
+            .cloned()?
+    };
+    if !super::watchdog::work_dismissed(host, card) {
+        return None;
+    }
+    let mut book = book(host);
+    if book.starting.contains_key(&card.id)
+        || book.ledger.entry_for_thread(&card.id) != Some(&entry)
+        || !host
+            .store()
+            .card(&card.id)
+            .is_some_and(|current| current.applied_seq == card.applied_seq)
+    {
+        return None;
+    }
+    let promotion = dismiss_entry(&mut book.ledger, &card.id, now);
+    let queued = promotion.is_some();
+    book.write(host);
+    Some(queued)
+}
+
+fn dismiss_entry(ledger: &mut WorkLedger, thread: &ThreadId, now: i64) -> Option<()> {
+    let promotion = ledger.dismissed(thread, now)?;
+    super::watchdog::enqueue_promotion(ledger, promotion, now);
+    Some(())
 }
 
 /// A start dropped while its task was under way: once `child` answered a later message every
@@ -456,8 +492,8 @@ fn decide(
     let now = super::watchdog::now_ms();
     let remote = remote_host.is_some();
     let key = normalize_work_key(title);
-    // Read log pages outside the ledger lock. Revalidate the card and ledger below.
-    let candidates: Vec<ThreadId> = {
+    // Snapshot entries first; potentially paged log reads happen without the ledger lock.
+    let candidates: Vec<WorkEntry> = {
         let book = book(host);
         book.ledger
             .entries
@@ -466,20 +502,21 @@ fn decide(
                 &e.bot_id == bot
                     && e.work_key == key
                     && e.request_id.as_deref() != Some(request_id)
-                    && e.state == WorkState::Running
-                    && e.run.is_none()
+                    && matches!(e.state, WorkState::Running | WorkState::Queued)
                     && e.remote.is_none()
+                    && e.thread_id.is_some()
             })
-            .filter_map(|e| e.thread_id.clone())
+            .cloned()
             .collect()
     };
-    let stale: Vec<(ThreadId, u64)> = candidates
+    let over: Vec<(WorkEntry, u64)> = candidates
         .into_iter()
-        .filter_map(|thread| {
-            let card = host.store().card(&thread)?;
-            super::watchdog::terminal_preparation(host, &card).then_some((thread, card.applied_seq))
+        .filter_map(|entry| {
+            let card = host.store().card(entry.thread_id.as_ref()?)?;
+            super::watchdog::work_dismissed(host, &card).then_some((entry, card.applied_seq))
         })
         .collect();
+    let mut dismissed = false;
     let (admission, existing_host) = {
         let mut book = book(host);
         if remote
@@ -496,25 +533,19 @@ fn decide(
         let flying: std::collections::BTreeSet<String> =
             book.remote_starting.keys().cloned().collect();
         let mut next = book.ledger.clone();
-        // A fresh key must not join an older worker whose setup can never run. Keep
-        // exact-key replay intact, and promote earlier queued work before this request.
-        for (thread, seq) in stale {
-            if !book.starting.contains_key(&thread)
-                && next.entry_for_thread(&thread).is_some_and(|e| {
-                    &e.bot_id == bot
-                        && e.work_key == key
-                        && e.request_id.as_deref() != Some(request_id)
-                        && e.state == WorkState::Running
-                        && e.run.is_none()
-                        && e.remote.is_none()
-                })
+        for (entry, seq) in over {
+            let Some(thread) = entry.thread_id.as_ref() else {
+                continue;
+            };
+            if !book.starting.contains_key(thread)
+                && next.entry_for_thread(thread) == Some(&entry)
                 && host
                     .store()
-                    .card(&thread)
+                    .card(thread)
                     .is_some_and(|card| card.applied_seq == seq)
-                && let Some(p) = next.ended(&thread, true, now)
             {
-                super::watchdog::enqueue_promotion(&mut next, p, now);
+                dismiss_entry(&mut next, thread, now);
+                dismissed = true;
             }
         }
         let admission = next.request_with(req, now, |id| flying.contains(id));
@@ -542,6 +573,9 @@ fn decide(
         };
         (admission, existing_host)
     };
+    if dismissed {
+        super::watchdog::publish_rows(host);
+    }
     let quoted = serde_json::to_string(&key).unwrap_or_default();
     let again = match remote_host {
         Some(machine) => format!(

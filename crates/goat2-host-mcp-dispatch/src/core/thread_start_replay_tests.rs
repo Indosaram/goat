@@ -274,7 +274,7 @@ async fn worktree_child_rejects_explicit_non_repository_and_missing_folder() {
     let (dir, host, caller) = host_with_parent();
     let before = host.store().cards().len();
     for (path, reason) in [
-        (dir.path().to_path_buf(), "target_required"),
+        (dir.path().to_path_buf(), "not_a_git_repository"),
         (dir.path().join("missing"), "folder_missing"),
     ] {
         let mut args = thread_start_input("child");
@@ -285,6 +285,17 @@ async fn worktree_child_rejects_explicit_non_repository_and_missing_folder() {
             panic!("expected refusal")
         };
         assert_eq!(error.reason, reason);
+        if reason == "not_a_git_repository" {
+            assert!(error.message.contains("not one"), "{}", error.message);
+            assert!(
+                error.message.contains("Pass a cwd inside a repository"),
+                "{}",
+                error.message
+            );
+            assert!(!error.retryable);
+        } else {
+            assert!(error.retryable);
+        }
         assert_eq!(host.store().cards().len(), before);
     }
 }

@@ -483,12 +483,15 @@ pub async fn thread_launch(host: &Host, caller: &Caller, args: ThreadLaunchArgs)
         .is_none()
         && let Err(error) = goat2_host_worktree::preflight::check_repository(
             &goat2_host_worktree::git::Git::default(),
-            std::path::Path::new(&cwd),
+            &goat2_host_worktree::home_path::expand_home_path(&cwd),
             "workspace",
         )
         .await
     {
         return worktree_repository_refusal(error);
+    }
+    if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
+        return refused;
     }
     if let Some(key) = &launch_key {
         let mut guard = host

@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { loadWebLocale, setWebLocaleForTest } from "../i18n/index.ts";
 import type { ThreadCard } from "../host/wire.ts";
 import { BotActivityBuckets } from "../slot-features/bot-inspector/BotActivityBuckets.tsx";
-import { botActivityCounts, filterArchivedLedgerRows, isSlackConversation, splitBotActivity } from "./botActivity.ts";
+import { botActivityCounts, filterArchivedLedgerRows, isSlackConversation, liveBotWorkRows, splitBotActivity } from "./botActivity.ts";
 import { makeBotCard } from "./botChatTestHarness.tsx";
 
 const card = (id: string, patch: Record<string, unknown> = {}): ThreadCard =>
@@ -25,6 +25,9 @@ describe("botActivity", () => {
     const visible = filterArchivedLedgerRows(rows, [card("t-1", { archivedAt: since })], "Local");
     expect(visible.map((row) => row.workKey)).toEqual(["remote", "queued"]);
     expect(botActivityCounts([], visible).running).toBe(2);
+    const cards = { "t-1": card("t-1", { archivedAt: since }) };
+    expect(liveBotWorkRows(rows, cards, "Local")?.map((row) => row.workKey)).toEqual(["remote", "queued"]);
+    expect(liveBotWorkRows(rows, cards)?.map((row) => row.workKey)).toEqual(["local", "remote", "queued"]);
   });
   it("knows a Slack conversation by the host's thread id and kind, never by its title", () => {
     expect(isSlackConversation(slack("ab12"))).toBe(true);

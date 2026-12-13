@@ -45,6 +45,7 @@ use crate::core::actor::{Msg, NewInput};
 pub use goat2_host_ports::bot::watchdog::*;
 
 mod catch_up;
+mod dismiss;
 mod rows;
 
 #[cfg(any(test, feature = "test-support"))]
@@ -52,6 +53,7 @@ pub use catch_up::FAIL_LOG_READS;
 use catch_up::catch_up;
 #[cfg(any(test, feature = "test-support"))]
 pub use catch_up::{RunEnd, fill_starts};
+pub use dismiss::work_dismissed;
 use rows::has_open_usage_limit;
 pub(crate) use rows::publish_rows;
 pub use rows::work_rows;
@@ -296,19 +298,12 @@ fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
     let Some((bot, parent)) = worker_bot(host, card) else {
         return false;
     };
-    let thread = &card.id;
-    if card
-        .workspace
-        .as_ref()
-        .is_some_and(|w| w.preparation == Some(goat2_contracts::WorktreePreparation::Failed))
-        && terminal_preparation(host, card)
-    {
-        work_ledger::release_if_never_started(host, thread, now_ms, || {
-            host.store()
-                .card(thread)
-                .is_some_and(|current| current.applied_seq == card.applied_seq)
-        });
+    // Archived, or its preparation failed for good: the work leaves the ledger (#5893).
+    if let Some(queued) = dismiss::settle(host, card, now_ms) {
+        persist(host, true);
+        return queued;
     }
+    let thread = &card.id;
     // A tracked worker's state and whether its entry saw a run: a worker the ledger admitted
     // and bound before its first run ([work_ledger::LaneHold]) shows idle cards that end
     // nothing until it runs (a run it finished unseen is caught up from its log).
@@ -762,7 +757,8 @@ async fn deliver(host: &Host, o: &Outgoing) -> Result<(), String> {
         }
         return Ok(());
     }
-    let Some(text) = bot_text(&o.notice) else {
+    let Some(text) = super::silent_recap::enrich_notice(host, &o.notice, bot_text(&o.notice))
+    else {
         return Ok(());
     };
     let Some(bot) = host.bot(notice_bot(&o.notice)) else {

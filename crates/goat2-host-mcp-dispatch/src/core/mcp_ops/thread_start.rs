@@ -469,15 +469,22 @@ impl McpSurface {
                 Err(e) => return err(ErrorCode::Unavailable, "worktree_missing", e.to_string()),
             },
         };
-        if args.isolation == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree)
-            && let Err(e) = crate::worktree::preflight::check_repository(
+        if args.isolation == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree) {
+            let root = goat2_host_worktree::home_path::expand_home_path(&child_cwd);
+            if let Err(e) = crate::worktree::preflight::check_repository(
                 &crate::worktree::git::Git::default(),
-                std::path::Path::new(&child_cwd),
+                &root,
                 "workspace",
             )
             .await
-        {
-            return crate::mcp::remote_dispatch::worktree_repository_refusal(e);
+            {
+                return goat2_host_ports::core::worktree_folder::worktree_task_repository_refusal(
+                    e, &root,
+                );
+            }
+        }
+        if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
+            return refused;
         }
         let title = args
             .title
@@ -517,7 +524,7 @@ impl McpSurface {
                 .clone()
                 .unwrap_or_else(|| new_id("call"))
         ));
-        let child_root = std::path::PathBuf::from(&child_cwd);
+        let child_root = goat2_host_worktree::home_path::expand_home_path(&child_cwd);
         // An explicit cwd files the child under the project that holds it (MCP-T3 S6).
         let child_project =
             match crate::mcp::remote_dispatch::place_project(self, None, args.cwd.as_deref()) {

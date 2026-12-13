@@ -576,12 +576,7 @@ pub(super) async fn execute_remote_launch(
         run_id: incoming_launched_by.as_ref().and_then(|l| l.run_id.clone()),
     });
 
-    let workspace_root = std::path::PathBuf::from(&resolved_cwd);
-    // Right before the thread exists: the sender's Pool brain fence, as this machine confirmed
-    // it, still holds (a launch that waited past it creates nothing).
-    if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
-        return refused;
-    }
+    let workspace_root = goat2_host_worktree::home_path::expand_home_path(&resolved_cwd);
     // A keyed launch has a thread id of its key and a reservation on disk before anything is made:
     // a retry after a crash or a refused first input finds that thread and finishes it (PR 2 review).
     let launch_id = dedupe_key.map(|key| {
@@ -604,6 +599,11 @@ pub(super) async fn execute_remote_launch(
         .await
     {
         return worktree_repository_refusal(error);
+    }
+    // Right before the thread exists: the sender's Pool brain fence, as this machine confirmed
+    // it, still holds (a launch that waited past it creates nothing).
+    if let Some(refused) = crate::bot::pool_brain::call_deadline_refusal() {
+        return refused;
     }
     // The files' identity is reserved with the launch: a recovery names the same files, and the
     // final receipt keeps them (PR 2 review r2).
