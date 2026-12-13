@@ -40,3 +40,11 @@ The unpublished branch was rebased onto `e49a42c11dfafaeba2e8a2123da0f302dc84d71
 - Selected Rust library tests passed 174 cases across core, MCP, catalog, dispatch and worktree. Both previously failing example checks passed. The bot and ports test binaries ran 28 additional cases covering bot tabs, delegation, command receipts and queues. Total Rust cases passed 289.
 - NOT RUN: full workspace, release suite, live-account deletion or mobile simulator. This change uses the web Tasks inspector. Browser checks use a test host and Rust integration tests use disposable stores.
 - Review limitation: a client connected to an older host may briefly retain a named local ledger row while machine identity is unavailable. The updated host omits archived local rows at the source.
+
+## PR #5917 CI follow-up
+
+Run `49100943743` at `ebc1ea1a3a0223038c7fbae84ef5d1237c471216` had two failing tests. The other activated shards passed.
+
+- Reproduced the stale interrupt test failure locally. It expected public deletion after resuming a busy queue. The updated regression waits for resume, requires a prompt stop-first refusal and an intact thread, then verifies internal forced cleanup still finishes with an unanswered interrupt. `cargo test --locked -j 3 -p goat2-host-mcp-dispatch --lib start_admission_tests` passed 12 cases.
+- The web test looked up the remote mention 30 ms after typing and found no row under CI. It now waits for the exact machine-scoped row, retaining the title, draft restore and outgoing frame assertions. The web typecheck and React Compiler check passed. Vitest passed 16 cases across the mention, ledger and task deletion files.
+- No production changes. NOT RUN: synthetic CPU load.
