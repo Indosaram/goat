@@ -48,3 +48,11 @@ Run `49100943743` at `ebc1ea1a3a0223038c7fbae84ef5d1237c471216` had two failing 
 - Reproduced the stale interrupt test failure locally. It expected public deletion after resuming a busy queue. The updated regression waits for resume, requires a prompt stop-first refusal and an intact thread, then verifies internal forced cleanup still finishes with an unanswered interrupt. `cargo test --locked -j 3 -p goat2-host-mcp-dispatch --lib start_admission_tests` passed 12 cases.
 - The web test looked up the remote mention 30 ms after typing and found no row under CI. It now waits for the exact machine-scoped row, retaining the title, draft restore and outgoing frame assertions. The web typecheck and React Compiler check passed. Vitest passed 16 cases across the mention, ledger and task deletion files.
 - No production changes. NOT RUN: synthetic CPU load.
+
+## Integration with the earlier task cleanup
+
+Merge `609f42bec2d` brought in `goat2` at `d7819081f08`, including #5911, which closed #5893 while this PR was open. The combined implementation at `75b05daf0ce` retains the shell's context menu and keyboard shortcut alongside the visible task actions. It applies one archived-row filter, one ledger dismissal path and one repository check per new worktree request. The preflight expands home-relative paths on the owning host, preserves actionable local errors and rechecks the caller deadline before admission.
+
+- Independent review of the conflict resolution found no blocking issues. The combined watchdog exceeded the Rust file budget. Moving the related helpers to `watchdog/dismiss.rs` brought the file to 991 lines and the ratchet passed without changing its limit.
+- The focused Rust run passed 119 cases including all five upstream dismissal tests, the last-start race and local retry controls. The web run passed 118 tests across 14 files. Typecheck, Clippy, layers, i18n, React Compiler, catalog, discipline and ratchets passed. A fresh Chromium run verified the task menu, keyboard access, cancellation, permanent deletion, archive visibility and queue control at three widths.
+- NOT RUN: another local rebuild of the host integration binaries after this merge. The PR Rust integration shards cover those targets. No mobile production files changed against the merged base.
