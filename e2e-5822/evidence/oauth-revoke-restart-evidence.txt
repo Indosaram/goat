@@ -1,0 +1,29 @@
+Round 3 hostile pair: restart mid-action + network loss
+Release: goat2-v0.1.0-nightly.20261213.1 (868bcae59b7c62c678e97236722f6f97f0fc9038)
+Environment: isolated scratch GOAT2_DATA_DIR; disposable loopback OAuth/MCP fixture and loopback blackhole listener only; dummy fixture tokens; no real credentials.
+
+Shared setup for each reproduction:
+1. slashfake signed in successfully at http://127.0.0.1:8866/mcp; browser showed exact `Signed in` / `GOAT is connected to slashfake.`
+2. Direct control probe before hostile removal with dummy fixture access token returned HTTP 200 from /mcp.
+3. The OAuth fixture was replaced by a lane-owned loopback blackhole listener that accepted TCP connections and never answered (network loss/blackhole).
+4. `slashfake` was removed through the bundled CLI while the blackhole was active. The CLI exited 0 with exact `Removed MCP server slashfake.`
+5. The blackhole logged `accepted` before the scratch app was quit, proving the revocation cleanup was in flight. The app was then relaunched while the blackhole was still active.
+6. The blackhole was stopped and the real fixture restored.
+
+Run 1 result:
+- blackhole events: listening, accepted
+- provider /revoke posts after recovery: 0
+- provider /token posts then: 1
+- sealed OAuth record files after recovery: 0
+- settings still containing slashfake: false
+- direct upstream probe with the dummy access token after recovery: HTTP 200 (still accepted)
+
+Run 2 result:
+- blackhole events: listening, accepted
+- provider /revoke posts after recovery: 0
+- provider /token posts then: 2
+- sealed OAuth record files after recovery: 0
+- settings still containing slashfake: false
+- direct upstream probe with the dummy access token after recovery: HTTP 200 (still accepted)
+
+Interpretation: local cleanup is atomic (settings entry and sealed record are gone), but no RFC 7009 revocation reached the authorization server and no retry occurred after the restart/network recovery. The provider-side dummy access token remained valid in both runs.
