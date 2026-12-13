@@ -4,13 +4,13 @@
 // while its tab is open (D6). Settings renders inline Identity and Configuration cards wired to each bot flow.
 // The lazy English strings this screen names (src/i18n/groups, P14-4b): registered before any of its modules render.
 import "../../i18n/groups/bot.ts";
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import type { InspectorTab } from "../../feature-sdk/slots.ts";
 import { useClient, useHostContext, useHostSelector, useThread } from "../../host/HostProvider.tsx";
 import { useHostCapability } from "../../host/hostCapabilityHook.ts";
 import { cardsSettled, workerThreads, type BotRowData } from "../../host/store.ts";
 import { threadKey } from "../../host/threadIdentity.ts";
-import { useLocalNodeId } from "../../fleet/fleetSnapshot.ts";
+import { useLocalMachineName, useLocalNodeId } from "../../fleet/fleetSnapshot.ts";
 import { duration } from "../../lib/format.ts";
 import * as P from "../../paper/parts.tsx";
 import {
@@ -24,7 +24,7 @@ import {
   SlackLogo,
 } from "../../bot-home/BotChromeChips.tsx";
 import { BotActivityBuckets } from "./BotActivityBuckets.tsx";
-import { botActivityCounts, splitBotActivity } from "../../bot-home/botActivity.ts";
+import { botActivityCounts, filterArchivedLedgerRows, splitBotActivity } from "../../bot-home/botActivity.ts";
 import { useWebT } from "../../i18n/index.ts";
 import { BotLibrary } from "./BotLibrary.tsx";
 import { BotOverviewBody } from "./BotOverviewBody.tsx";
@@ -192,6 +192,7 @@ export function BotInspector({
   const hostState = useHostSelector((s) => s.state, (a, b) => a.cards === b.cards);
   // A thread another machine launched is never listed under this bot's same-id thread (resolveLauncherOwnerKey).
   const localNodeId = useLocalNodeId();
+  const localMachineName = useLocalMachineName();
   const listState = useHostSelector(
     (s) => taskListState({ connection: s.connection, everConnected: s.everConnected === true, fromCache: s.fromCache, settled: cardsSettled(s.state) }),
     Object.is,
@@ -200,6 +201,11 @@ export function BotInspector({
   // goat2_p7_host_events S5: the work ledger's rows name queued, stalled and usage-limited work and deliverables; only
   // from a host that keeps the ledger (host_status.botWorkLedger, GOAT2_BOT_WATCHDOG).
   const ledgerOn = useHostCapability(useClient(), "botWorkLedger") === true;
+  const recoveryEnabled = useSyncExternalStore(
+    (notify) => client.watchHostStatus(notify),
+    () => client.softDeleteReceipts() === true,
+    () => false,
+  );
   // A bot on another machine: this host's work rows and views of the same bot id are not its (every main is `goat`).
   const remoteMachine = bot.card?.machine;
   const work = useHostSelector((s) => (remoteMachine ? undefined : s.state.botWork?.[bot.botId]), Object.is);
@@ -221,7 +227,9 @@ export function BotInspector({
       : [];
   const childTimes = new Map<string, string>();
   const activity = splitBotActivity(workers);
-  const counts = botActivityCounts(workers, ledgerOn ? work : undefined);
+  const archivedCards = Object.values(hostState.cards).filter((card) => card.archivedAt);
+  const visibleWork = ledgerOn && work ? filterArchivedLedgerRows(work, archivedCards, localMachineName) : undefined;
+  const counts = botActivityCounts(workers, visibleWork);
   for (const e of parent.entries) if (e.kind === "child" && e.reported) childTimes.set(e.childThreadId, duration(e.at, e.reported.at));
   const suggested = suggestions({ slack, channels, routineCount, hidden: hiddenSuggestions });
   const runSuggestion: Readonly<Record<SuggestionId, () => void>> = {
@@ -408,7 +416,7 @@ export function BotInspector({
                 <BotActivityBuckets counts={counts} />
               </div>
               <div ref={tasksRef} data-inspector-section="tasks" style={{ display: "flex", flexDirection: "column" }}>
-                <BotOverviewTasks key={bot.botId} tasks={activity.tasks} work={ledgerOn ? work : undefined} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} />
+                <BotOverviewTasks key={bot.botId} tasks={activity.tasks} work={visibleWork} childTimes={childTimes} now={now()} onOpenTask={onOpenTask} listState={listState} client={client} recoveryEnabled={recoveryEnabled} />
               </div>
               {activity.channels.length > 0 ? (
                 <div data-inspector-section="channels" style={{ display: "flex", flexDirection: "column" }}>

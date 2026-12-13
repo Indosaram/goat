@@ -42,12 +42,38 @@ function ledgerRowOf(card: ThreadCard, rows: ReadonlyArray<BotWorkRow>): BotWork
   return rows.find((row) => row.threadId === card.id && (card.machine ? row.machine === card.machine.name : true));
 }
 
+/** Hide archived local and same-machine remote twins, preserving queued and missing remote work. */
+export function filterArchivedLedgerRows(
+  rows: readonly BotWorkRow[],
+  cards: readonly Pick<ThreadCard, "id" | "archivedAt" | "machine">[],
+  localMachineName?: string | null,
+): readonly BotWorkRow[] {
+  const local = new Set<string>();
+  const remote = new Map<string, Set<string>>();
+  for (const card of cards) {
+    if (!card.archivedAt) continue;
+    if (!card.machine) local.add(card.id);
+    else {
+      const names = remote.get(card.id) ?? new Set<string>();
+      names.add(card.machine.name);
+      remote.set(card.id, names);
+    }
+  }
+  return rows.filter((row) => !row.threadId || !(
+    (local.has(row.threadId) && (!row.machine || (localMachineName != null && row.machine === localMachineName))) ||
+    (row.machine && remote.get(row.threadId)?.has(row.machine))
+  ));
+}
+
 /**
  * The four Activity buckets, each piece of work in exactly one, read as the Tasks list reads it: a failed thread or one
  * the work ledger says waits for the person is Needs you; queued ledger work with no card yet is Running. The ledger
  * rows come only from a host that keeps the ledger.
  */
-export function botActivityCounts(workers: readonly ThreadCard[], work?: ReadonlyArray<BotWorkRow>): BotActivityCounts {
+export function botActivityCounts(
+  workers: readonly ThreadCard[],
+  work?: ReadonlyArray<BotWorkRow>,
+): BotActivityCounts {
   const rows = work ?? [];
   let needsYou = 0;
   let running = 0;
