@@ -19,3 +19,24 @@ Observed at `084ca60dfaeeaec8f7abd00b3354839dee533326` on 2026-12-13.
 - The existing single-call project approval integration test passed. Web typecheck, ratchets, frontend layers, i18n, the task component React Compiler check and catalog code generation check passed on the base.
 - The design review accepted the public command boundary. A separate plan review found no blocking issues. It clarified that the internal force-delete path must remain available. The admission review identified a specific replay hazard in `crates/goat2-host-mcp/src/mcp/mod.rs:275`. An approval handoff must leave the exact key available for the approved call.
 - The existing task admission test `a_bots_task_create_goes_through_its_work_ledger_only_with_the_switch` passed at the base. It covers live duplicates, the lane limit, and person stops.
+
+## Integration on goat2
+
+The unpublished branch was rebased onto `e49a42c11dfafaeba2e8a2123da0f302dc84d712`. The implementation below is pinned to `e98ade1f65c20500813e807403d49327ae58aae9`.
+
+- The Tasks menu in `apps/web/src/slot-features/bot-inspector/BotOverviewTasks.tsx` offers confirmed deletion. With recovery enabled, a person can separately choose permanent deletion on the local machine. The client checks the receipt belongs to that task before purging it. Remote deletion follows the owning machine's policy. The existing Threads list uses the same host command.
+- Public deletion checks the mailbox state and child reservations. A linked local child may resume independently. Even an idle child must be removed or detached before its parent can be deleted. No child is stopped or removed implicitly. Internal cleanup keeps its existing behavior. Receipt persistence moved into `crates/goat2-host-ports/src/thread_actions/receipt_persistence.rs` to keep the host within the line limit.
+- The local `thread.delete` MCP tool requires an owned worker or launch, a confirmed request and an explicit per-call approval. A pending approval leaves the request key available for retry. The bot has no recovery purge permission.
+- The watchdog checks the latest workspace failure and its retry flag. Matching admissions also check older failures. An independent review found a race when failure arrives before the original call releases its start marker. The new test in `crates/goat2-host-mcp-dispatch/src/bot/work_ledger_tests.rs:26` observed zero promotions before the fix. The last start now rechecks the card, promoting exactly the next queued task. The reviewer confirmed closure.
+- Local and peer launch paths reuse the repository-only check in `crates/goat2-host-worktree/src/worktree/preflight.rs:140`. An empty Git repository can still reach preparation and retry a missing base.
+- The two MCP example tests still failed after #5894 on `0c052cb988c`. The independent fix in #5908 reached the base during verification. Its routing and fixtures are retained without an overlapping project change.
+
+## Verification on the implementation commit
+
+- Web Vitest passed 79 tests in eight files. The web typecheck, nine-language i18n, frontend layers, Rust manifest layers, discipline, MCP catalog generation and ratchets passed. React Compiler reported zero bailouts across five changed production files.
+- Playwright drove Tasks against an isolated Vite test host in English light and dark and Korean dark. Cancel kept the thread, confirmed permanent deletion sent one deletion and one matching receipt purge, running work stayed, and archiving removed the failed title while queued work remained. The last row opened by keyboard. Before the fix the same archive assertion failed.
+- Rust formatting and Clippy with all targets and warnings denied passed for the eight changed crates. Before the fix a starting engine accepted public deletion and the HTTP tool returned unknown_path. Both regressions are exercised by the host tests.
+- `cargo test --locked -p goat2-host` with the thread_actions, mcp_part5_ops, thread_start_provider and soft_delete_status integration targets passed 77 cases. Ten selected remote_dispatch_pen2 cases passed, including refusal and recovery on the owning peer.
+- Selected Rust library tests passed 174 cases across core, MCP, catalog, dispatch and worktree. Both previously failing example checks passed. The bot and ports test binaries ran 28 additional cases covering bot tabs, delegation, command receipts and queues. Total Rust cases passed 289.
+- NOT RUN: full workspace, release suite, live-account deletion or mobile simulator. This change uses the web Tasks inspector. Browser checks use a test host and Rust integration tests use disposable stores.
+- Review limitation: a client connected to an older host may briefly retain a named local ledger row while machine identity is unavailable. The updated host omits archived local rows at the source.
