@@ -198,6 +198,42 @@ describe("ChannelsSettingsMain", () => {
     expect(host.querySelector('[data-channel-disclosure="slack-byob"]')).not.toBeNull();
   });
 
+  it("polls transitional unified connection states until they settle", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      setWebLocaleForTest("en");
+      let current = channelConn({ status: "reconnecting" });
+      const base = botChannelPortMock({ kind: "ready", connections: [current] });
+      const load = vi.fn(async (): Promise<BotChannelHostState> => ({ kind: "ready", connections: [current] }));
+      const botChannelPort = { ...base, load };
+      await mount(
+        createElement(ChannelsSettingsMain, {
+          slackPort: slackPortMock({ kind: "unavailable" }),
+          botChannelPort,
+        }),
+      );
+      expect(load).toHaveBeenCalledTimes(1);
+
+      current = { ...current, status: "connected" };
+      await act(async () => {
+        vi.advanceTimersByTime(2_000);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(load).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        vi.advanceTimersByTime(4_000);
+        await Promise.resolve();
+      });
+      expect(load).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows each scope report on the corresponding unified Slack connection", async () => {
     setWebLocaleForTest("en");
     const reports = [undefined, { granted: [], missingRequired: ["chat:write"], missingFeature: [] }, { granted: [], missingRequired: [], missingFeature: ["users:read"] }, { granted: [], missingRequired: [], missingFeature: [] }];

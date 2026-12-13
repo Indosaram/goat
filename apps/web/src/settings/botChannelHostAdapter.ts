@@ -93,6 +93,7 @@ export interface BotChannelHostPort {
 const CAPABILITY_PROBE_TIMEOUT_MS = 1_500;
 /** OAuth completion, BYOB verification, and pings talk to upstream platform APIs. */
 const BOT_CHANNEL_COMMAND_TIMEOUT_MS = 45_000;
+const TRANSITIONAL_CONNECTION_REFRESH_MS = 2_000;
 
 /** Hostnames that name this machine (as `URL.hostname` spells them): the host's loopback callback reaches them. */
 function isThisMachineHostname(host: string): boolean {
@@ -339,6 +340,18 @@ export function useBotChannelsHost(override: BotChannelHostPort | null | undefin
   const port = override !== undefined ? override : client ? createBotChannelHostPort(client) : null;
   const [state, setState] = useState<BotChannelHostState | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const hasTransitionalSlackConnection =
+    state?.kind === "ready" &&
+    state.connections.some(
+      (c) => c.platform === "slack" && (c.status === "connecting" || c.status === "reconnecting"),
+    );
+
+  // ratchet-allow react-effect-hooks -- repolls only while a managed Slack connection is connecting or reconnecting
+  useEffect(() => {
+    if (!hasTransitionalSlackConnection) return;
+    const timer = setInterval(() => setAttempt((n) => n + 1), TRANSITIONAL_CONNECTION_REFRESH_MS);
+    return () => clearInterval(timer);
+  }, [hasTransitionalSlackConnection]);
 
   // ratchet-allow react-effect-hooks -- loads unified bot channel connections when the host client, connection or retry changes
   useEffect(() => {
