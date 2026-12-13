@@ -10,6 +10,16 @@ use async_trait::async_trait;
 use goat2_contracts::{RunId, ThreadId, ThreadKind};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProjectSecretsCheckArgs {
+    project_id: goat2_contracts::ProjectId,
+    #[serde(default)]
+    member_id: Option<String>,
+    #[serde(default)]
+    host: Option<String>,
+}
+
 #[derive(Default)]
 struct Fake {
     calls: AtomicUsize,
@@ -1450,6 +1460,7 @@ impl McpHost for Fake {
             "thread_group.delete" => "thread_group.delete",
             "thread_group.spawn" => "thread_group.spawn",
             "thread.force_stop" => "thread.force_stop",
+            "project.secrets_check" => "project.secrets_check",
             _ => return None,
         };
         self.routes.lock().unwrap().push(leaked);
@@ -1462,6 +1473,7 @@ impl McpHost for Fake {
             "worktree.restore" => "worktree.restore",
             "project.clone" => "project.clone",
             "project.delete" => "project.delete",
+            "thread.delete" => "thread.delete",
             "thread.diff" => "thread.diff",
             "queue.promote_to_steer" => "queue.promote_to_steer",
             _ => return None,
@@ -2546,6 +2558,9 @@ fn registry_examples_decode() {
                 "project.delete" => {
                     serde_json::from_value::<part5_ops::ProjectDeleteArgs>(a).map(|_| ())
                 }
+                "thread.delete" => {
+                    serde_json::from_value::<part5_ops::ThreadDeleteArgs>(a).map(|_| ())
+                }
                 "thread.diff" => serde_json::from_value::<part5_ops::ThreadDiffArgs>(a).map(|_| ()),
                 "queue.promote_to_steer" => {
                     serde_json::from_value::<part5_ops::QueuePromoteToSteerArgs>(a).map(|_| ())
@@ -2643,6 +2658,9 @@ fn registry_examples_decode() {
                 }
                 "thread.force_stop" => {
                     serde_json::from_value::<goat2_contracts::ThreadForceStopInput>(a).map(|_| ())
+                }
+                "project.secrets_check" => {
+                    serde_json::from_value::<ProjectSecretsCheckArgs>(a).map(|_| ())
                 }
                 // These meta tools use JSON values directly instead of dedicated serde types; the
                 // Slack and Discord tools are decoded by goat2-host-channels behind McpHost.
@@ -3343,6 +3361,7 @@ fn registry_schema_fields_match_structs() {
             "worktree.restore" => fields::<part5_ops::WorktreeRestoreArgs>(e),
             "project.clone" => fields::<part5_ops::ProjectCloneArgs>(e),
             "project.delete" => fields::<part5_ops::ProjectDeleteArgs>(e),
+            "thread.delete" => fields::<part5_ops::ThreadDeleteArgs>(e),
             "thread.diff" => fields_host::<part5_ops::ThreadDiffArgs>(e),
             "queue.promote_to_steer" => fields_host::<part5_ops::QueuePromoteToSteerArgs>(e),
             "device.list" => fields::<device_dispatch::DeviceListArgs>(e),
@@ -3807,6 +3826,8 @@ async fn every_canonical_example_reaches_a_handler() {
                 | "worktree.restore"
                 | "project.clone"
                 | "project.delete"
+                | "project.secrets_check"
+                | "thread.delete"
                 | "thread.diff"
                 | "thread.set_model"
                 | "queue.promote_to_steer" => {

@@ -140,7 +140,8 @@ pub async fn dispatch(
             };
             Some(host.thread_unwatch(caller, decoded).await)
         }
-        "pull_request.link"
+        "project.secrets_check"
+        | "pull_request.link"
         | "html.preview"
         | "pull_request.list"
         | "pull_request.watch"
