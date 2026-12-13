@@ -346,7 +346,23 @@ async fn part5_catalog_examples_describe_validate_and_route_to_real_handlers() {
             .json,
     )
     .expect("valid part5_ops.json");
-    assert_eq!(catalog.len(), 7);
+    assert_eq!(catalog.len(), 8);
+    let thread_delete = catalog
+        .iter()
+        .find(|e| e["path"] == "thread.delete")
+        .expect("thread.delete entry");
+    assert_eq!(thread_delete["effect"], "destructive");
+    assert_eq!(thread_delete["capability"], "threads.launch");
+    assert_eq!(thread_delete["requires"], "thread");
+    assert_eq!(thread_delete["hostRoutable"], false);
+    assert_eq!(thread_delete["idempotency"], "key");
+    assert_eq!(thread_delete["keyRequired"], true);
+    assert_eq!(thread_delete["reconcile"], "thread.list");
+    assert_eq!(thread_delete["inputSchema"]["additionalProperties"], false);
+    assert_eq!(
+        thread_delete["inputSchema"]["required"],
+        json!(["threadId", "confirm", "clientRequestId"])
+    );
 
     let delete_entry = catalog
         .iter()
@@ -2544,6 +2560,18 @@ async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_
         env.host.store().card(&running).is_some(),
         "a live run is not deleted"
     );
+
+    for pending in [&reused_after_invalid, &second_pending] {
+        resolve_approval_request(
+            &env.host,
+            &bot,
+            pending["handoff"]["handoffId"].as_str().unwrap(),
+            RequestOutcome::Decline,
+        )
+        .await;
+    }
+    assert!(env.fake.finish_turn(&running, "worker finished"));
+    wait_until_idle(&env.host, &running).await;
 
     assert!(env.fake.finish_turn(&bot, "before restart"));
     wait_until_idle(&env.host, &bot).await;
