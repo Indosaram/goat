@@ -62,3 +62,13 @@ Merge `609f42bec2d` brought in `goat2` at `d7819081f08`, including #5911, which 
 Run `49108620579` checked `0dde10f79c39` merged with `7412d7243c3`. The aggregate failed on two Rust jobs. The Linux Clippy failure in the update volume check was repaired upstream by #5934. Merge `96efeffc61e` brought that change into this branch.
 
 The slow terminal reader regression assumed all frames had output data. Since #5901 the first two frames report status and resume. The test now checks their order and subscription identity, then checks output frames and retains the original bounded delivery and gap assertions. The rebuilt test passed, followed by all 309 host-ports library tests. No terminal production changes. NOT RUN locally: Linux workspace Clippy. The PR job owns that check.
+
+## Reservation checks after the watchdog merge
+
+Merge `e290fb715fe` retained the report helpers split out by #5912 and the dismissal helpers in this PR. The ledger and terminal suites passed 101 tests. The web suite passed 118 tests across 14 files. Typecheck, layers, i18n, React Compiler, catalog, discipline and local ratchets passed.
+
+Run `49112637939` tested merge `9124b56f96e` against `5b77bd918ed`. Fast TypeScript and Web & Desktop both failed the Rust panic-site check, which also failed Fast Gate. The base used all 1,943 allowed calls. The deletion guard added two. A separate `cargo check --locked -p goat2-host-core --lib --no-default-features` also failed at both sites because the accessor was test-only.
+
+Commit `e8893ea99cd` uses a crate-private accessor in production. A poisoned reservation lock refuses deletion before admission. If the lock is poisoned after admission, cleanup removes only the deleting thread's marker and leaves the lock poisoned. Both new regressions failed at the original panic sites and passed after the change. The standalone core check passed, as did all 73 tests in `thread_actions`, `mcp_part5_ops` and `soft_delete_status`. Local ratchets passed at 1,939 calls. The repository's Rust analyzer counted 1,943 on the merged tree with `12d3a8cefa0`, with no ceiling changes.
+
+Formatting, discipline and Clippy with warnings denied passed for the follow-up. NOT RUN locally on this revision: the entire workspace or another browser capture. No web or mobile source changed in this fix.
