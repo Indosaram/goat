@@ -1,0 +1,25 @@
+12-13 10:15:44.512 11501 11501 D AndroidRuntime: >>>>>> START com.android.internal.os.RuntimeInit uid 2000 <<<<<<
+12-13 10:15:44.517 11501 11501 I AndroidRuntime: Using default boot image
+12-13 10:15:44.517 11501 11501 I AndroidRuntime: Leaving lock profiling enabled
+12-13 10:15:44.675 11501 11501 D AndroidRuntime: Calling main entry com.android.commands.monkey.Monkey
+12-13 10:15:44.748 11501 11501 I AndroidRuntime: VM exiting with result code 0.
+12-13 10:15:44.982 11513 11513 W dev.expo.updates: {"timestamp":1797156944982,"message":"The expo-updates system is explicitly disabled. To enable it, set the enabled setting to true.","code":"InitializationError","level":"warn"}
+12-13 10:15:45.262 11513 11542 D nativeloader: Load /data/app/~~GxWAQMuYdqH-DncbNGZe6w==/si.goat.goat2.mobile-vl6a_MBliuq2RSsAB8tzRQ==/base.apk!/lib/x86_64/libexpo-modules-jsi.so using ns clns-7 from class loader (caller=/data/app/~~GxWAQMuYdqH-DncbNGZe6w==/si.goat.goat2.mobile-vl6a_MBliuq2RSsAB8tzRQ==/base.apk): ok
+12-13 10:15:45.265 11513 11542 D nativeloader: Load /data/app/~~GxWAQMuYdqH-DncbNGZe6w==/si.goat.goat2.mobile-vl6a_MBliuq2RSsAB8tzRQ==/base.apk!/lib/x86_64/libexpo-modules-core.so using ns clns-7 from class loader (caller=/data/app/~~GxWAQMuYdqH-DncbNGZe6w==/si.goat.goat2.mobile-vl6a_MBliuq2RSsAB8tzRQ==/base.apk): ok
+12-13 10:15:45.275 11513 11542 D nativeloader: Load /data/app/~~GxWAQMuYdqH-DncbNGZe6w==/si.goat.goat2.mobile-vl6a_MBliuq2RSsAB8tzRQ==/base.apk!/lib/x86_64/libexpo-modules-v2.so using ns clns-7 from class loader (caller=/data/app/~~GxWAQMuYdqH-DncbNGZe6w==/si.goat.goat2.mobile-vl6a_MBliuq2RSsAB8tzRQ==/base.apk!classes3.dex): ok
+12-13 10:15:45.278 11513 11542 W ExpoModulesV2: rx2 does not implement io.github.expo.modules.v2.Enumerable. It crosses to JavaScript here, but R8 keeps an enum's entries and its property only when it does, so a release build may fail on it or send its entry names instead
+12-13 10:15:45.278 11513 11542 W ExpoModulesV2: hp7 does not implement io.github.expo.modules.v2.Enumerable. It crosses to JavaScript here, but R8 keeps an enum's entries and its property only when it does, so a release build may fail on it or send its entry names instead
+12-13 10:15:45.278 11513 11542 W ExpoModulesV2: ze5 does not implement io.github.expo.modules.v2.Enumerable. It crosses to JavaScript here, but R8 keeps an enum's entries and its property only when it does, so a release build may fail on it or send its entry names instead
+12-13 10:15:45.278 11513 11542 W ExpoModulesV2: fw4 does not implement io.github.expo.modules.v2.Enumerable. It crosses to JavaScript here, but R8 keeps an enum's entries and its property only when it does, so a release build may fail on it or send its entry names instead
+12-13 10:15:45.280 11513 11542 I ExpoModulesCore: ✅ Expo Modules v2 installed 4 module(s) on globalThis.expo.modules
+12-13 10:15:45.319 11513 11542 I ExpoModulesCore: ✅ Constants were exported
+12-13 10:15:45.345 11513 11542 I dev.expo.updates: {"timestamp":1797156945345,"message":"UpdatesModule: getConstants called","code":"None","level":"info"}
+12-13 10:15:45.382 11513 11542 W unknown:ViewManagerPropertyUpdater: Could not find generated setter for class expo.modules.kotlin.views.GroupViewManagerWrapper
+12-13 10:15:45.656 11513 11542 I ReactNativeJS: Running "main"
+12-13 10:15:46.172 11513 11542 W ExpoModulesV2: sx2 does not implement io.github.expo.modules.v2.Enumerable. It crosses to JavaScript here, but R8 keeps an enum's entries and its property only when it does, so a release build may fail on it or send its entry names instead
+12-13 10:15:46.252 11513 11542 W ExpoModulesV2: nl9 does not implement io.github.expo.modules.v2.Enumerable. It crosses to JavaScript here, but R8 keeps an enum's entries and its property only when it does, so a release build may fail on it or send its entry names instead
+12-13 10:15:46.255 11513 11542 D nativeloader: Load /data/app/~~GxWAQMuYdqH-DncbNGZe6w==/si.goat.goat2.mobile-vl6a_MBliuq2RSsAB8tzRQ==/base.apk!/lib/x86_64/libexpo-sqlite.so using ns clns-7 from class loader (caller=/data/app/~~GxWAQMuYdqH-DncbNGZe6w==/si.goat.goat2.mobile-vl6a_MBliuq2RSsAB8tzRQ==/base.apk!classes3.dex): ok
+12-13 10:15:46.291 11513 11542 D nativeloader: Load /data/app/~~GxWAQMuYdqH-DncbNGZe6w==/si.goat.goat2.mobile-vl6a_MBliuq2RSsAB8tzRQ==/base.apk!/lib/x86_64/libexpo-modules-worklets.so using ns clns-7 from class loader (caller=/data/app/~~GxWAQMuYdqH-DncbNGZe6w==/si.goat.goat2.mobile-vl6a_MBliuq2RSsAB8tzRQ==/base.apk): ok
+12-13 10:15:46.909 11513 11542 W ExpoModulesCore: Introspectable data is missing for class expo.modules.quickactions.ActionObject. Falling back to reflection-based conversion, which may have performance implications. To fix this, ensure that the Record class is properly annotated with expo.modules.kotlin.types.Introspectable and that the necessary metadata is available at runtime.
+12-13 10:15:48.786 11513 11542 I ReactNativeJS: 📦 PDFCompressor: Native streaming compression available
+12-13 10:15:50.779 11513 11517 W at.goat2.mobile: Missing inline cache for void expo.modules.kotlin.views.ExpoComposeView.onLayout(boolean, int, int, int, int)
