@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Download the goat-cu driver GOAT 2 pins (crates/goat2-host-cua/src/cua/pin.rs) and prove it is the
 # release: the archive must match the release's SHA256SUMS, the sha256 pinned here, and its SLSA
-# build attestation (built by goat-cu's goat-ci from the pinned commit).
+# build attestation (built by goat-cu-src's goat-ci from the pinned commit).
 #
-# The source repository goat-si/goat-cu is private. Its releases are mirrored byte for byte to the
-# public goat-si/goat-cu-releases, with the release's Sigstore provenance bundle beside the archives,
+# The source repository goat-si/goat-cu-src is private. Its release job publishes every asset to the
+# public goat-si/goat-cu, with the release's Sigstore provenance bundle beside the archives,
 # so this script needs no GitHub credentials at all: curl downloads over HTTPS, and gh checks the
 # bundle offline against the public-good Sigstore trust root (no token reaches it). The trust root of
 # the download is the sha256 committed here; the bundle proves which commit and workflow built it.
@@ -21,13 +21,13 @@ set -euo pipefail
 # shellcheck source=scripts/release/ensure-gh.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/release/ensure-gh.sh"
 
-# Public binary mirror: every download comes from here.
-RELEASES_REPO="goat-si/goat-cu-releases"
+# Public binary repository: every download comes from here.
+RELEASES_REPO="goat-si/goat-cu"
 # Private source repository: only the identity the provenance must name (never contacted).
-SOURCE_REPO="goat-si/goat-cu"
-TAG="cua-driver-rs-v0.73.1-goat.12"
-VERSION="0.73.1-goat.12"
-COMMIT="db24d9be468c0eaa6fbcc3c44bb56674a682b422"
+SOURCE_REPO="goat-si/goat-cu-src"
+TAG="cua-driver-rs-v0.73.1-goat.13"
+VERSION="0.73.1-goat.13"
+COMMIT="d81cd27af48156c33b9e59cfe9f1ba86ffe60cda"
 # The provenance must name the release tag as the source ref, so a build of the pinned commit from any other
 # ref (a branch, a workflow_dispatch run, another tag) is refused even though its digest matches.
 SOURCE_REF="refs/tags/$TAG"
@@ -69,23 +69,23 @@ PLATFORM="${PLATFORM_OVERRIDE:-$(detect_platform)}"
 case "$PLATFORM" in
   darwin-universal)
     EXT=tar.gz
-    SHA256=cf0a5b1c6d21870a72a99e3778c7ac43afe48a869301773359b34e4f6bb20ad4
+    SHA256=TODO-PHASE2-darwin-universal-sha256
     ;;
   linux-arm64)
     EXT=tar.gz
-    SHA256=9c69efc02a005fd400c6f86e898f65877405d5fc8191d3f8cb6094af2cdb0130
+    SHA256=TODO-PHASE2-linux-arm64-sha256
     ;;
   linux-x86_64)
     EXT=tar.gz
-    SHA256=1a58ecf08745f91e2423651cacf27fbf5f1e48f3f7b4527ff39945f4044c24ff
+    SHA256=TODO-PHASE2-linux-x86_64-sha256
     ;;
   windows-x86_64)
     EXT=zip
-    SHA256=f3e767ed5c8ca86a057e89724b211eafaaee87494db0f672f3ea3bc81fcf2c65
+    SHA256=TODO-PHASE2-windows-x86_64-sha256
     ;;
   windows-arm64)
     EXT=zip
-    SHA256=777d3618e2e42ea78b7146042e1d1a7fecd18dde47e5b63d145f5fc3d3dbfe48
+    SHA256=TODO-PHASE2-windows-arm64-sha256
     ;;
   *)
     echo "fetch-cua-driver: unsupported platform '$PLATFORM'" >&2
@@ -108,7 +108,7 @@ sha256_of() {
   fi | cut -d' ' -f1
 }
 
-# fetch <asset>: one release asset from the public mirror, HTTPS only (redirects too), no credentials.
+# fetch <asset>: one release asset from the public binary repo, HTTPS only (redirects too), no credentials.
 fetch() {
   rm -f "$1.part"
   curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 --connect-timeout 30 -o "$1.part" "$BASE_URL/$1" \
@@ -130,8 +130,8 @@ fi
 actual="$(sha256_of "$ARCHIVE")"
 [[ "$actual" == "$SHA256" ]] || {
   echo "fetch-cua-driver: $ARCHIVE is $actual, pinned $SHA256" >&2; exit 1; }
-# Built by goat-cu's own workflow from the pinned commit at the release tag (SLSA provenance, Sigstore).
-# Checked from the mirrored bundle, so gh asks no GitHub API (the attestation API answers 404 for a private
+# Built by goat-cu-src's own workflow from the pinned commit at the release tag (SLSA provenance, Sigstore).
+# Checked from the published bundle, so gh asks no GitHub API (the attestation API answers 404 for a private
 # repo); the tokens are dropped to prove the check needs none.
 fetch "$BUNDLE"
 env -u GH_TOKEN -u GITHUB_TOKEN -u GH_ENTERPRISE_TOKEN -u GITHUB_ENTERPRISE_TOKEN \

@@ -4,13 +4,13 @@ The typed request/result records of GOAT's computer-use driver (`cua-driver`), u
 `goat2-host-core` and `goat2-host-cua`. They must match the driver binary the host runs, so this copy is
 taken from the same commit as the pinned release (`crates/goat2-host-cua/src/cua/pin.rs`).
 
-- Source: goat-si/goat-cu `rust/crates/cua-driver-contract` at `db24d9be468c0eaa6fbcc3c44bb56674a682b422`
-  (release `cua-driver-rs-v0.73.1-goat.12`). goat-cu is private; its release binaries are mirrored to the
-  public goat-si/goat-cu-releases.
-- License: MIT, Copyright (c) 2025 Cua AI, Inc. (goat-cu is a fork of trycua/cua); [LICENSE.md](LICENSE.md) is
-  goat-cu's `LICENSE.md` at the same commit.
+- Source: goat-si/goat-cu-src `rust/crates/cua-driver-contract` at `d81cd27af48156c33b9e59cfe9f1ba86ffe60cda`
+  (release `cua-driver-rs-v0.73.1-goat.13`). goat-cu-src is private; its release job publishes the binaries
+  to the public goat-si/goat-cu.
+- License: MIT, Copyright (c) 2025 Cua AI, Inc. (goat-cu-src is a fork of trycua/cua); [LICENSE.md](LICENSE.md) is
+  goat-cu-src's `LICENSE.md` at the same commit.
 - Changes: every file is byte-identical to that commit except `Cargo.toml`, whose `*.workspace = true`
-  fields are written out with the values from goat-cu's `rust/Cargo.toml` and whose `[lints] workspace = true`
+  fields are written out with the values from goat-cu-src's `rust/Cargo.toml` and whose `[lints] workspace = true`
   is dropped, and one `// discipline-allow: suppression-reason` comment above the upstream
   `#[allow(clippy::too_many_arguments)]` in `src/witness.rs` (GOAT's `scripts/check-discipline.ts` asks every
   added clippy allow for a reason). This README and LICENSE.md are added.
@@ -18,13 +18,14 @@ taken from the same commit as the pinned release (`crates/goat2-host-cua/src/cua
   do not rewrite upstream code; it is built as an ordinary path dependency.
 
 Refresh it together with `cua::pin` and `scripts/fetch-cua-driver.sh` on every driver bump (someone with
-goat-cu access):
+goat-cu-src access):
 
 ```sh
-REV=<goat-cu commit of the new release tag>
+REV=<goat-cu-src commit of the new release tag>
 rm -rf vendor/cua-driver-contract/src vendor/cua-driver-contract/tests
-git -C <goat-cu clone> archive "$REV" rust/crates/cua-driver-contract | tar -x --strip-components=2 -C vendor
-git -C <goat-cu clone> show "$REV:LICENSE.md" > vendor/cua-driver-contract/LICENSE.md
+git -C <goat-cu-src clone> archive "$REV" rust/crates/cua-driver-contract | tar -x --strip-components=2 -C vendor
+git -C <goat-cu-src clone> show "$REV:LICENSE.md" > vendor/cua-driver-contract/LICENSE.md
 # then restore this README, re-apply the Cargo.toml edits above (git diff), set the new version,
-# and run: cargo update -p cua-driver-contract
+# and change only the cua-driver-contract version line in Cargo.lock (cargo update -p can re-resolve
+# unrelated crates); cargo metadata --locked must then resolve with no other change.
 ```
