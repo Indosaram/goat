@@ -48,9 +48,12 @@ pub(crate) async fn handle_host(
         Ok(guard) => guard,
         Err(e) => return Some(*e),
     };
-    if let Ok(Some(peer)) =
-        crate::mcp::remote_dispatch::resolve_target_host(surface, parsed.host.as_deref())
-    {
+    let target =
+        match crate::mcp::remote_dispatch::resolve_target_host(surface, parsed.host.as_deref()) {
+            Ok(target) => target,
+            Err(error) => return Some(error),
+        };
+    if let Some(peer) = target {
         let stripped = goat2_host_ports::remote_symmetry::without_host(args);
         return Some(
             crate::mcp::remote_dispatch::project_remote(

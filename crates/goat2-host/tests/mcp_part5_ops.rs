@@ -2224,6 +2224,49 @@ async fn worktree_restore_brings_back_a_snapshotted_child_worktree_and_replays()
 }
 
 #[tokio::test]
+async fn project_secrets_check_rejects_blank_host_without_falling_back_to_local() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    init_repo(&repo);
+    let env = TestEnv::start(&dir.path().join("data"), false).await;
+    let bot = start_thread_with_kind(
+        &env.host,
+        "secrets-host",
+        &repo,
+        ThreadKind::Bot,
+        RuntimeMode::FullAccess,
+        None,
+        None,
+    )
+    .await;
+    let token = live_token(&env.host, &env.fake, &bot).await;
+    let project = goat_call(&env.mcp_url, &token, "project.create", json!({
+        "title": "Fixture", "workspaceRoot": repo.display().to_string(), "clientRequestId": "secrets-project"
+    })).await;
+    assert_eq!(project["status"], "ok", "{project}");
+    let id = &project["value"]["id"];
+    let local = goat_call(
+        &env.mcp_url,
+        &token,
+        "project.secrets_check",
+        json!({"projectId": id}),
+    )
+    .await;
+    assert_eq!(local["status"], "ok", "{local}");
+    let invalid = goat_call(
+        &env.mcp_url,
+        &token,
+        "project.secrets_check",
+        json!({"projectId": id, "host": "  "}),
+    )
+    .await;
+    assert_eq!(invalid["status"], "error", "{invalid}");
+    assert_eq!(invalid["error"]["code"], "invalid_request");
+    assert_eq!(invalid["error"]["reason"], "invalid_params");
+    env.shutdown().await;
+}
+
+#[tokio::test]
 async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_targets_and_replays_across_restart()
  {
     let dir = tempfile::tempdir().unwrap();
@@ -2244,6 +2287,8 @@ async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_
     )
     .await;
     let token = live_token(&env.host, &env.fake, &bot).await;
+    let delete = |args: Value| goat_call(&env.mcp_url, &token, "thread.delete", args);
+    let delete_args = |thread: &ThreadId, key: &str| json!({"threadId": thread.as_str(), "confirm": true, "clientRequestId": key});
 
     async fn idle_worker(env: &TestEnv, repo: &Path, bot: &ThreadId, req: &str) -> ThreadId {
         let id = start_thread_with_kind(
@@ -2273,8 +2318,7 @@ async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_
     let launched = launch["value"]["threadId"].as_str().unwrap();
     let launch_args =
         json!({"threadId": launched, "confirm": true, "clientRequestId": "tdel-launch-delete"});
-    let launch_pending =
-        goat_call(&env.mcp_url, &token, "thread.delete", launch_args.clone()).await;
+    let launch_pending = delete(launch_args.clone()).await;
     assert_eq!(launch_pending["status"], "needs_human", "{launch_pending}");
     resolve_approval_request(
         &env.host,
@@ -2283,23 +2327,19 @@ async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_
         RequestOutcome::Accept,
     )
     .await;
-    let launch_deleted = goat_call(&env.mcp_url, &token, "thread.delete", launch_args).await;
+    let launch_deleted = delete(launch_args).await;
     assert_eq!(launch_deleted["status"], "ok", "{launch_deleted}");
 
     let worker = idle_worker(&env, &repo, &bot, "tdel-worker").await;
-    let delete_args = json!({
-        "threadId": worker.as_str(),
-        "confirm": true,
-        "clientRequestId": "tdel-decline"
-    });
+    let decline_args = delete_args(&worker, "tdel-decline");
 
-    let pending = goat_call(&env.mcp_url, &token, "thread.delete", delete_args.clone()).await;
+    let pending = delete(decline_args.clone()).await;
     assert_eq!(pending["status"], "needs_human", "{pending}");
     assert!(
         env.host.store().card(&worker).is_some(),
         "pending approval must not delete the worker"
     );
-    let pending_again = goat_call(&env.mcp_url, &token, "thread.delete", delete_args.clone()).await;
+    let pending_again = delete(decline_args.clone()).await;
     assert_eq!(
         pending_again["status"], "needs_human",
         "pending handoff must not burn clientRequestId: {pending_again}"
@@ -2316,7 +2356,7 @@ async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_
         RequestOutcome::Decline,
     )
     .await;
-    let declined = goat_call(&env.mcp_url, &token, "thread.delete", delete_args).await;
+    let declined = delete(decline_args).await;
     assert_eq!(declined["status"], "error", "{declined}");
     assert_eq!(declined["error"]["code"], "permission_denied");
     assert_eq!(declined["error"]["reason"], "capability_denied");
@@ -2326,13 +2366,8 @@ async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_
     );
 
     let session_worker = idle_worker(&env, &repo, &bot, "tdel-session").await;
-    let session_args = json!({
-        "threadId": session_worker.as_str(),
-        "confirm": true,
-        "clientRequestId": "tdel-session"
-    });
-    let session_pending =
-        goat_call(&env.mcp_url, &token, "thread.delete", session_args.clone()).await;
+    let session_args = delete_args(&session_worker, "tdel-session");
+    let session_pending = delete(session_args.clone()).await;
     assert_eq!(
         session_pending["status"], "needs_human",
         "{session_pending}"
@@ -2344,7 +2379,7 @@ async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_
         RequestOutcome::AcceptForSession,
     )
     .await;
-    let session_refused = goat_call(&env.mcp_url, &token, "thread.delete", session_args).await;
+    let session_refused = delete(session_args).await;
     assert_eq!(session_refused["status"], "error", "{session_refused}");
     assert_eq!(session_refused["error"]["reason"], "capability_denied");
     assert!(
@@ -2352,17 +2387,7 @@ async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_
         "a session grant must not delete"
     );
 
-    let self_delete = goat_call(
-        &env.mcp_url,
-        &token,
-        "thread.delete",
-        json!({
-            "threadId": bot.as_str(),
-            "confirm": true,
-            "clientRequestId": "tdel-self"
-        }),
-    )
-    .await;
+    let self_delete = delete(delete_args(&bot, "tdel-self")).await;
     assert_eq!(self_delete["status"], "error", "{self_delete}");
     assert_eq!(self_delete["error"]["code"], "permission_denied");
     assert!(env.host.store().card(&bot).is_some());
@@ -2373,11 +2398,7 @@ async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_
         &env.mcp_url,
         &user_token,
         "thread.delete",
-        json!({
-            "threadId": worker.as_str(),
-            "confirm": true,
-            "clientRequestId": "tdel-user"
-        }),
+        delete_args(&worker, "tdel-user"),
     )
     .await;
     assert_eq!(outside["status"], "error", "{outside}");
@@ -2410,117 +2431,53 @@ async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_
     let _ = live_token(&env.host, &env.fake, &foreign).await;
     assert!(env.fake.finish_turn(&foreign, "foreign idle"));
     wait_until_idle(&env.host, &foreign).await;
-    let other = goat_call(
-        &env.mcp_url,
-        &token,
-        "thread.delete",
-        json!({
-            "threadId": foreign.as_str(),
-            "confirm": true,
-            "clientRequestId": "tdel-foreign"
-        }),
-    )
-    .await;
+    let other = delete(delete_args(&foreign, "tdel-foreign")).await;
     assert_eq!(other["status"], "error", "{other}");
     assert_eq!(other["error"]["code"], "permission_denied");
     assert!(env.host.store().card(&foreign).is_some());
 
-    let unowned = goat_call(
-        &env.mcp_url,
-        &token,
-        "thread.delete",
-        json!({
-            "threadId": user.as_str(),
-            "confirm": true,
-            "clientRequestId": "tdel-unowned"
-        }),
-    )
-    .await;
+    let unowned = delete(delete_args(&user, "tdel-unowned")).await;
     assert_eq!(unowned["status"], "error", "{unowned}");
     assert_eq!(unowned["error"]["code"], "permission_denied");
     assert!(env.host.store().card(&user).is_some());
 
-    let bot_target = goat_call(
-        &env.mcp_url,
-        &token,
-        "thread.delete",
-        json!({
-            "threadId": other_bot.as_str(),
-            "confirm": true,
-            "clientRequestId": "tdel-bot-target"
-        }),
-    )
-    .await;
+    let bot_target = delete(delete_args(&other_bot, "tdel-bot-target")).await;
     assert_eq!(bot_target["status"], "error", "{bot_target}");
     assert_eq!(bot_target["error"]["code"], "permission_denied");
     assert!(env.host.store().card(&other_bot).is_some());
 
-    let remote = goat_call(
-        &env.mcp_url,
-        &token,
-        "thread.delete",
-        json!({
-            "threadId": worker.as_str(),
-            "host": "other-machine",
-            "confirm": true,
-            "clientRequestId": "tdel-remote"
-        }),
-    )
+    let remote = delete(json!({
+        "threadId": worker.as_str(),
+        "host": "other-machine",
+        "confirm": true,
+        "clientRequestId": "tdel-remote"
+    }))
     .await;
     assert_eq!(remote["status"], "error", "{remote}");
     assert_eq!(remote["error"]["reason"], "invalid_params");
 
-    let blank = goat_call(
-        &env.mcp_url,
-        &token,
-        "thread.delete",
-        json!({
-            "threadId": worker.as_str(),
-            "confirm": true,
-            "clientRequestId": "  "
-        }),
-    )
-    .await;
+    let blank = delete(delete_args(&worker, "  ")).await;
     assert_eq!(blank["error"]["reason"], "invalid_params", "{blank}");
 
-    let unconfirmed = goat_call(
-        &env.mcp_url,
-        &token,
-        "thread.delete",
-        json!({
-            "threadId": worker.as_str(),
-            "confirm": false,
-            "clientRequestId": "tdel-noconfirm"
-        }),
-    )
+    let unconfirmed = delete(json!({
+        "threadId": worker.as_str(),
+        "confirm": false,
+        "clientRequestId": "tdel-noconfirm"
+    }))
     .await;
     assert_eq!(
         unconfirmed["error"]["reason"], "invalid_params",
         "{unconfirmed}"
     );
-    let reused_after_invalid = goat_call(
-        &env.mcp_url,
-        &token,
-        "thread.delete",
-        json!({
-            "threadId": worker.as_str(),
-            "confirm": true,
-            "clientRequestId": "tdel-noconfirm"
-        }),
-    )
-    .await;
+    let reused_after_invalid = delete(delete_args(&worker, "tdel-noconfirm")).await;
     assert_eq!(
         reused_after_invalid["status"], "needs_human",
         "invalid confirm must not burn the key: {reused_after_invalid}"
     );
 
     let target = idle_worker(&env, &repo, &bot, "tdel-ok").await;
-    let ok_args = json!({
-        "threadId": target.as_str(),
-        "confirm": true,
-        "clientRequestId": "tdel-ok"
-    });
-    let awaiting = goat_call(&env.mcp_url, &token, "thread.delete", ok_args.clone()).await;
+    let ok_args = delete_args(&target, "tdel-ok");
+    let awaiting = delete(ok_args.clone()).await;
     assert_eq!(awaiting["status"], "needs_human", "{awaiting}");
     resolve_approval_request(
         &env.host,
@@ -2529,7 +2486,7 @@ async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_
         RequestOutcome::Accept,
     )
     .await;
-    let deleted = goat_call(&env.mcp_url, &token, "thread.delete", ok_args.clone()).await;
+    let deleted = delete(ok_args.clone()).await;
     assert_eq!(deleted["status"], "ok", "{deleted}");
     assert_eq!(
         deleted["value"],
@@ -2539,37 +2496,17 @@ async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_
         env.host.store().card(&target).is_none(),
         "accepted delete removes the thread"
     );
-    let replayed = goat_call(&env.mcp_url, &token, "thread.delete", ok_args.clone()).await;
+    let replayed = delete(ok_args.clone()).await;
     assert_eq!(replayed, deleted, "same key replays the completed delete");
 
-    let mismatch = goat_call(
-        &env.mcp_url,
-        &token,
-        "thread.delete",
-        json!({
-            "threadId": worker.as_str(),
-            "confirm": true,
-            "clientRequestId": "tdel-ok"
-        }),
-    )
-    .await;
+    let mismatch = delete(delete_args(&worker, "tdel-ok")).await;
     assert_eq!(
         mismatch["error"]["reason"], "idempotency_mismatch",
         "{mismatch}"
     );
 
     let second = idle_worker(&env, &repo, &bot, "tdel-second").await;
-    let second_pending = goat_call(
-        &env.mcp_url,
-        &token,
-        "thread.delete",
-        json!({
-            "threadId": second.as_str(),
-            "confirm": true,
-            "clientRequestId": "tdel-second"
-        }),
-    )
-    .await;
+    let second_pending = delete(delete_args(&second, "tdel-second")).await;
     assert_eq!(second_pending["status"], "needs_human", "{second_pending}");
     assert_ne!(
         second_pending["handoff"]["handoffId"],
@@ -2588,13 +2525,8 @@ async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_
     )
     .await;
     let _ = live_token(&env.host, &env.fake, &running).await;
-    let running_args = json!({
-        "threadId": running.as_str(),
-        "confirm": true,
-        "clientRequestId": "tdel-running"
-    });
-    let running_pending =
-        goat_call(&env.mcp_url, &token, "thread.delete", running_args.clone()).await;
+    let running_args = delete_args(&running, "tdel-running");
+    let running_pending = delete(running_args.clone()).await;
     assert_eq!(
         running_pending["status"], "needs_human",
         "{running_pending}"
@@ -2606,7 +2538,7 @@ async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_
         RequestOutcome::Accept,
     )
     .await;
-    let running_refused = goat_call(&env.mcp_url, &token, "thread.delete", running_args).await;
+    let running_refused = delete(running_args).await;
     assert_eq!(running_refused["status"], "error", "{running_refused}");
     assert!(
         env.host.store().card(&running).is_some(),
@@ -2644,11 +2576,7 @@ async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_
         &env2.mcp_url,
         &token_after,
         "thread.delete",
-        json!({
-            "threadId": worker.as_str(),
-            "confirm": true,
-            "clientRequestId": "tdel-ok"
-        }),
+        delete_args(&worker, "tdel-ok"),
     )
     .await;
     assert_eq!(
