@@ -2574,6 +2574,28 @@ async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_
     wait_until_idle(&env.host, &running).await;
 
     assert!(env.fake.finish_turn(&bot, "before restart"));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while env.host.store().card(&bot).unwrap().active_run_id.is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("bot run did not finish");
+    let fold = env.host.store().fold(&bot).unwrap();
+    assert!(
+        fold.open_requests
+            .iter()
+            .all(|request| request.kind == goat2_contracts::RequestKind::Resend)
+    );
+    for request in &fold.open_requests {
+        resolve_approval_request(
+            &env.host,
+            &bot,
+            request.request_id.as_str(),
+            RequestOutcome::Dropped,
+        )
+        .await;
+    }
     wait_until_idle(&env.host, &bot).await;
     env.shutdown().await;
 
