@@ -56,3 +56,9 @@ Merge `609f42bec2d` brought in `goat2` at `d7819081f08`, including #5911, which 
 - Independent review of the conflict resolution found no blocking issues. The combined watchdog exceeded the Rust file budget. Moving the related helpers to `watchdog/dismiss.rs` brought the file to 991 lines and the ratchet passed without changing its limit.
 - The focused Rust run passed 119 cases including all five upstream dismissal tests, the last-start race and local retry controls. The web run passed 118 tests across 14 files. Typecheck, Clippy, layers, i18n, React Compiler, catalog, discipline and ratchets passed. A fresh Chromium run verified the task menu, keyboard access, cancellation, permanent deletion, archive visibility and queue control at three widths.
 - NOT RUN: another local rebuild of the host integration binaries after this merge. The PR Rust integration shards cover those targets. No mobile production files changed against the merged base.
+
+## Base CI follow-up
+
+Run `49108620579` checked `0dde10f79c39` merged with `7412d7243c3`. The aggregate failed on two Rust jobs. The Linux Clippy failure in the update volume check was repaired upstream by #5934. Merge `96efeffc61e` brought that change into this branch.
+
+The slow terminal reader regression assumed all frames had output data. Since #5901 the first two frames report status and resume. The test now checks their order and subscription identity, then checks output frames and retains the original bounded delivery and gap assertions. The rebuilt test passed, followed by all 309 host-ports library tests. No terminal production changes. NOT RUN locally: Linux workspace Clippy. The PR job owns that check.
