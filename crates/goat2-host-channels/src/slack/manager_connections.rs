@@ -372,6 +372,36 @@ impl SlackChannelManager {
             .collect()
     }
 
+    /// Applies the shared managed-channel bridge transport state to one managed connection.
+    /// Explicit `Error` and `Disabled` states are left untouched; the bridge watcher only owns
+    /// transitional `Connecting`/`Reconnecting` and healthy `Connected` states.
+    pub fn set_managed_transport_state(
+        &self,
+        connection_id: &str,
+        connected: bool,
+    ) -> Result<(), SlackManagerError> {
+        let mut map = self
+            .connections
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let conn = map
+            .get_mut(connection_id)
+            .ok_or_else(|| SlackManagerError::ConnectionNotFound(connection_id.to_owned()))?;
+        if !conn.enabled {
+            return Ok(());
+        }
+        conn.status = match (connected, conn.status) {
+            (true, SlackConnectionStatus::Connecting | SlackConnectionStatus::Reconnecting) => {
+                SlackConnectionStatus::Connected
+            }
+            (false, SlackConnectionStatus::Connecting | SlackConnectionStatus::Connected) => {
+                SlackConnectionStatus::Reconnecting
+            }
+            _ => return Ok(()),
+        };
+        Ok(())
+    }
+
     /// Upserts a multi-workspace OAuth v2 Managed Slack connection without requiring Socket Mode
     /// `xapp-` credentials (tokens live in `SlackOAuthTokenStore`).
     pub fn upsert_oauth_connection(

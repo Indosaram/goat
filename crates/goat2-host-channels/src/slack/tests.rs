@@ -1739,6 +1739,87 @@ fn connection_config_persists_across_reopen_with_live_secret_flags() {
     assert!(!disabled.has_bot_token);
 }
 
+#[test]
+fn managed_transport_state_follows_bridge_without_overwriting_terminal_states() {
+    let (_dir, mgr) = new_test_manager();
+    mgr.upsert_oauth_connection(
+        "slack-managed",
+        "T3333333333",
+        Some("U3333333333"),
+        None,
+        T0,
+    )
+    .unwrap();
+
+    mgr.set_managed_transport_state("slack-managed", false)
+        .unwrap();
+    assert_eq!(
+        mgr.get_connection("slack-managed", T0)
+            .unwrap()
+            .unwrap()
+            .status,
+        SlackConnectionStatus::Reconnecting
+    );
+
+    mgr.set_managed_transport_state("slack-managed", true)
+        .unwrap();
+    assert_eq!(
+        mgr.get_connection("slack-managed", T0)
+            .unwrap()
+            .unwrap()
+            .status,
+        SlackConnectionStatus::Connected
+    );
+
+    mgr.update_routing(
+        "slack-managed",
+        Some(false),
+        None,
+        None,
+        None,
+        None,
+        None,
+        T0,
+    )
+    .unwrap();
+    mgr.set_managed_transport_state("slack-managed", true)
+        .unwrap();
+    assert_eq!(
+        mgr.get_connection("slack-managed", T0)
+            .unwrap()
+            .unwrap()
+            .status,
+        SlackConnectionStatus::Disabled
+    );
+
+    mgr.update_routing(
+        "slack-managed",
+        Some(true),
+        None,
+        None,
+        None,
+        None,
+        None,
+        T0,
+    )
+    .unwrap();
+    mgr.set_status(
+        "slack-managed",
+        SlackConnectionStatus::Error,
+        Some("explicit failure".into()),
+    )
+    .unwrap();
+    mgr.set_managed_transport_state("slack-managed", true)
+        .unwrap();
+    assert_eq!(
+        mgr.get_connection("slack-managed", T0)
+            .unwrap()
+            .unwrap()
+            .status,
+        SlackConnectionStatus::Error
+    );
+}
+
 // --- P2-9: One-time link code issuance & DM `link <CODE>` redemption ---
 
 #[test]

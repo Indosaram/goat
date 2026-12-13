@@ -28,7 +28,7 @@ use crate::attachments::{
 };
 use crate::bridge_client::{
     BridgeHttpClient, BridgeInboundFrame, BridgeInboundHandler, BridgeJwtProvider, BridgeWsExit,
-    BridgeWsRunner, PendingChannelOAuthStore,
+    BridgeWsRunner, BridgeWsState, PendingChannelOAuthStore,
 };
 use crate::discord::config_store::{DiscordConversation, DiscordOutboxEnqueueRequest};
 use crate::discord::gateway::{DISCORD_DEFAULT_INTENTS, GatewayLoopEvent, run_gateway_loop};
@@ -1325,15 +1325,49 @@ fn spawn_bridge_ws_worker(
         deps: deps.clone(),
         sink,
     });
-    let (runner, _) = BridgeWsRunner::new(deps.bridge_http.config().clone(), node_id, jwt, handler);
+    let (runner, mut state_rx) =
+        BridgeWsRunner::new(deps.bridge_http.config().clone(), node_id, jwt, handler);
     let h_ws = tokio::spawn(async move {
         if runner.run(shutdown_rx).await == BridgeWsExit::Revoked {
             tracing::warn!("channels bridge ws exited: revoked");
         }
     });
+    let state_deps = deps.clone();
+    let h_state = tokio::spawn(async move {
+        loop {
+            apply_managed_slack_bridge_state(&state_deps, *state_rx.borrow_and_update());
+            if state_rx.changed().await.is_err() {
+                break;
+            }
+        }
+    });
     SupervisedTask {
         shutdown_tx,
-        handles: vec![h_ws],
+        handles: vec![h_ws, h_state],
+    }
+}
+
+fn apply_managed_slack_bridge_state(deps: &RuntimeDeps, state: BridgeWsState) {
+    let connected = matches!(state, BridgeWsState::Connected);
+    let Ok(connections) = deps.slack.list_connections(now_ms()) else {
+        return;
+    };
+    for cfg in connections {
+        if !cfg.enabled || cfg.has_app_token {
+            continue;
+        }
+        if deps
+            .slack_oauth
+            .load(&cfg.connection_id)
+            .ok()
+            .flatten()
+            .is_none()
+        {
+            continue;
+        }
+        let _ = deps
+            .slack
+            .set_managed_transport_state(&cfg.connection_id, connected);
     }
 }
 
