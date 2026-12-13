@@ -351,6 +351,7 @@ export function StatusBanners(props: {
               gap: 8,
               lineHeight: "17px",
               padding: "7px 10px",
+              pointerEvents: "auto",
             }}
           >
             <span

@@ -100,7 +100,7 @@ export function DesktopHostDownBanner({ down, maxWidth = 672, paddingInline = 24
   if (down === null) return null;
   return (
     <div data-desktop-host-down-banner="" style={{ boxSizing: "border-box", margin: "0 auto 6px", maxWidth, paddingInline, width: "100%" }}>
-      <div role="alert" style={{ backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", border: "1px solid var(--goat2-border, #ECECEE)", borderRadius: 8, boxSizing: "border-box", color: "var(--goat2-ink, #111113)", display: "flex", flexDirection: "column", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, gap: 4, lineHeight: "17px", padding: "7px 10px" }}>
+      <div role="alert" style={{ backgroundColor: "var(--goat2-surface-subtle, #F7F7F8)", border: "1px solid var(--goat2-border, #ECECEE)", borderRadius: 8, boxSizing: "border-box", color: "var(--goat2-ink, #111113)", display: "flex", flexDirection: "column", fontFamily: '"SF Pro", system-ui, sans-serif', fontSize: 12, gap: 4, lineHeight: "17px", padding: "7px 10px", pointerEvents: "auto" }}>
         {down.busyPort !== null ? (
           <>
             <strong style={{ fontWeight: 600 }}>{webT("app.hostPortBusy.title", { port: down.busyPort })}</strong>
@@ -156,16 +156,14 @@ export function WorkspaceStatusBannerFallback({ showDiagnostic = true }: { showD
         pointerEvents: "none",
       }}
     >
-      <div style={{ pointerEvents: "auto" }}>
-        <DesktopHostDownBanner down={visibleDesktopHostDown} maxWidth={720} paddingInline={20} />
-        <StatusBanners
-          items={items}
-          maxWidth={720}
-          paddingInline={20}
-          onReconnect={() => client.reconnectNow()}
-          onOpenStorage={() => void navigate({ to: "/settings/memory-storage", hash: "storage" })}
-        />
-      </div>
+      <DesktopHostDownBanner down={visibleDesktopHostDown} maxWidth={720} paddingInline={20} />
+      <StatusBanners
+        items={items}
+        maxWidth={720}
+        paddingInline={20}
+        onReconnect={() => client.reconnectNow()}
+        onOpenStorage={() => void navigate({ to: "/settings/memory-storage", hash: "storage" })}
+      />
     </div>
   );
 }

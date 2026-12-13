@@ -92,6 +92,7 @@ describe("a host whose port is taken (#5624)", () => {
     expect(banner?.textContent).toContain("Quit GOAT and open it again to retry after fixing the issue.");
     expect(banner?.textContent).not.toContain("File › Start Host");
     expect(banner?.querySelector("details[data-host-down-reason]")?.textContent).toContain(BUSY);
+    expect((banner?.querySelector("[role=alert]") as HTMLElement | null)?.style.pointerEvents).toBe("auto");
     expect(container.querySelector("[data-connectivity-banner]")).toBeNull();
   });
 });
