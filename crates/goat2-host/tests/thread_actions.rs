@@ -400,6 +400,65 @@ async fn public_delete_refuses_running_then_accepts_finished_and_idle() {
 }
 
 #[tokio::test]
+async fn public_delete_refuses_poisoned_child_reservations() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "delete-poisoned-reservation", None).await;
+    let host = t.host.clone();
+    assert!(
+        std::thread::spawn(move || {
+            let _guard = host.child_reservations_table().lock().unwrap();
+            panic!("poison child reservations for test");
+        })
+        .join()
+        .is_err()
+    );
+
+    let refused = public_delete(&t, "delete-poisoned", &id).await.unwrap_err();
+    assert_eq!(refused.reason, "internal");
+    assert_eq!(refused.message, "child reservations lock is poisoned");
+    assert!(t.host.store().card(&id).is_some());
+    assert!(t.host.child_reservations_table().is_poisoned());
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn public_delete_cleans_own_sentinel_when_reservations_poisoned_during_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let t = open(dir.path(), 1, None).await;
+    let id = start_thread(&t, "delete-poisoned-on-drop", None).await;
+    let other = ThreadId::from("other-reservation");
+    let other_for_hook = other.clone();
+    let host = t.host.clone();
+    *t.before_delete.lock().unwrap() = Some(Box::new(move |_, _| {
+        let host = host.clone();
+        let other = other_for_hook.clone();
+        assert!(
+            std::thread::spawn(move || {
+                let mut reservations = host.child_reservations_table().lock().unwrap();
+                reservations.insert(other, 1);
+                panic!("poison child reservations during delete");
+            })
+            .join()
+            .is_err()
+        );
+    }));
+
+    public_delete(&t, "delete-poisoned-on-drop-request", &id)
+        .await
+        .unwrap();
+    assert!(t.host.store().card(&id).is_none());
+    {
+        let poisoned = t.host.child_reservations_table().lock().unwrap_err();
+        let reservations = poisoned.into_inner();
+        assert!(!reservations.contains_key(&id));
+        assert_eq!(reservations.get(&other), Some(&1));
+    }
+    assert!(t.host.child_reservations_table().is_poisoned());
+    t.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn public_delete_serializes_with_child_reservations() {
     let dir = tempfile::tempdir().unwrap();
     let t = open(dir.path(), 1, None).await;

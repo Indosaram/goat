@@ -30,9 +30,9 @@ impl Drop for DeleteChildGuard<'_> {
     fn drop(&mut self) {
         let mut reservations = self
             .host
-            .child_reservations_table()
+            .child_reservations()
             .lock()
-            .expect("reservations");
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if reservations.get(self.id) == Some(&usize::MAX) {
             reservations.remove(self.id);
         }
@@ -625,10 +625,9 @@ impl Host {
         id: &ThreadId,
     ) -> Result<Option<ThreadDeleteReceipt>, Refusal> {
         {
-            let mut reservations = self
-                .child_reservations_table()
-                .lock()
-                .expect("reservations");
+            let mut reservations = self.child_reservations().lock().map_err(|_| {
+                Refusal::new(Reason::Internal, "child reservations lock is poisoned")
+            })?;
             if reservations.get(id).copied().unwrap_or(0) != 0 {
                 return Err(Refusal::passing(
                     Reason::NotAllowed,
