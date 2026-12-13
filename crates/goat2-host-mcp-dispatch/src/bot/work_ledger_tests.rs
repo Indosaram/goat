@@ -23,6 +23,75 @@ const HOUR: i64 = 60 * MIN;
 const T0: i64 = 1_800_000_000_000;
 
 #[tokio::test]
+async fn terminal_preparation_during_start_promotes_queue_on_final_unmark() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = test_host(dir.path()).await;
+    work_ledger::ADMISSION_ON
+        .lock()
+        .unwrap()
+        .insert(dir.path().to_path_buf());
+    let (bot, parent, card) = worker(&host, "First");
+    work_ledger::with(&host, |l| l.set_max_lanes(&bot, 1));
+    let mut hold = work_ledger::admit_child_start(&host, &parent, "First", "task", Some("first"))
+        .unwrap()
+        .unwrap();
+    hold.bind(&card.id);
+    hold.sending();
+    assert!(
+        work_ledger::admit_child_start(&host, &parent, "Second", "task", Some("second")).is_err()
+    );
+    assert!(
+        work_ledger::admit_child_start(&host, &parent, "Third", "task", Some("third")).is_err()
+    );
+    let accepted: goat2_contracts::InputAccepted = serde_json::from_value(serde_json::json!({
+        "inputId":"queued-input", "from":{"kind":"user"}, "mode":"followup", "text":"task", "clientRequestId":"input-key"
+    })).unwrap();
+    let workspace: goat2_contracts::ThreadWorkspace = serde_json::from_value(serde_json::json!({"mode":"worktree","root":"/tmp","worktreePath":null,"branch":null,"baseRef":null,"managed":true,"preparation":"preparing"})).unwrap();
+    let mut events = vec![LogEvent::InputAccepted(accepted)];
+    events.extend(crate::worktree::wiring::prepared_events(
+        &card.id,
+        Some(workspace),
+        Err(crate::worktree::prepare::PreparationFailure {
+            error: "invalid".into(),
+            can_retry: false,
+            reason: goat2_contracts::PreparationFailureReason::Add,
+            log: None,
+            created: None,
+            setup_script_approval: None,
+        }),
+    ));
+    host.append(&card.id, events).unwrap();
+    watchdog::observe(&host, &host.store().card(&card.id).unwrap(), T0);
+    assert!(work_ledger::starting(&host, &card.id));
+    work_ledger::with(&host, |l| {
+        assert_eq!(
+            l.entry_for_thread(&card.id).unwrap().state,
+            WorkState::Running
+        )
+    });
+    hold.started();
+    work_ledger::with(&host, |l| {
+        assert_eq!(
+            l.entries
+                .iter()
+                .filter(|e| e.work_key == "second" && e.state == WorkState::Running)
+                .count(),
+            1
+        );
+        assert_eq!(
+            l.entries
+                .iter()
+                .filter(|e| e.work_key == "third" && e.state == WorkState::Queued)
+                .count(),
+            1
+        );
+        assert_eq!(l.running(&bot), 1);
+    });
+    work_ledger::ADMISSION_ON.lock().unwrap().remove(dir.path());
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn archived_worker_is_not_a_work_row_but_queued_work_remains() {
     let dir = tempfile::tempdir().unwrap();
     let host = test_host(dir.path()).await;

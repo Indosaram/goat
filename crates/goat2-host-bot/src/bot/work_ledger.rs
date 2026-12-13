@@ -286,6 +286,26 @@ fn settle_start(host: &Host, child: &ThreadId, admitted: bool, free: impl FnOnce
         book.write(host);
     }
     book.unmark(child);
+    let last = !book.starting.contains_key(child);
+    drop(book);
+    if last {
+        release_terminal_preparation(host, child);
+    }
+}
+
+/// A terminal failure observed while a start held the lane must be reconsidered once the
+/// last start settles. Scan without the ledger lock, then revalidate the card under it.
+fn release_terminal_preparation(host: &Host, child: &ThreadId) {
+    let Some(card) = host.store().card(child) else {
+        return;
+    };
+    if super::watchdog::terminal_preparation(host, &card) {
+        release_if_never_started(host, child, super::watchdog::now_ms(), || {
+            host.store()
+                .card(child)
+                .is_some_and(|current| current.applied_seq == card.applied_seq)
+        });
+    }
 }
 
 /// A start dropped while its task was under way: once `child` answered a later message every
@@ -294,7 +314,13 @@ fn settle_start(host: &Host, child: &ThreadId, admitted: bool, free: impl FnOnce
 /// worker runs and its run's end frees the lane. Either way the start is settled.
 fn drain_then_settle(host: &Host, child: ThreadId, admitted: bool) {
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-        book(host).unmark(&child);
+        let mut book = book(host);
+        book.unmark(&child);
+        let last = !book.starting.contains_key(&child);
+        drop(book);
+        if last {
+            release_terminal_preparation(host, &child);
+        }
         return;
     };
     let host2 = host.clone();
@@ -429,6 +455,7 @@ fn decide(
     };
     let now = super::watchdog::now_ms();
     let remote = remote_host.is_some();
+    let key = normalize_work_key(title);
     // Read log pages outside the ledger lock. Revalidate the card and ledger below.
     let candidates: Vec<ThreadId> = {
         let book = book(host);
@@ -437,7 +464,7 @@ fn decide(
             .iter()
             .filter(|e| {
                 &e.bot_id == bot
-                    && e.work_key == normalize_work_key(title)
+                    && e.work_key == key
                     && e.request_id.as_deref() != Some(request_id)
                     && e.state == WorkState::Running
                     && e.run.is_none()
@@ -475,7 +502,7 @@ fn decide(
             if !book.starting.contains_key(&thread)
                 && next.entry_for_thread(&thread).is_some_and(|e| {
                     &e.bot_id == bot
-                        && e.work_key == normalize_work_key(title)
+                        && e.work_key == key
                         && e.request_id.as_deref() != Some(request_id)
                         && e.state == WorkState::Running
                         && e.run.is_none()
@@ -485,10 +512,9 @@ fn decide(
                     .store()
                     .card(&thread)
                     .is_some_and(|card| card.applied_seq == seq)
+                && let Some(p) = next.ended(&thread, true, now)
             {
-                if let Some(p) = next.ended(&thread, true, now) {
-                    super::watchdog::enqueue_promotion(&mut next, p, now);
-                }
+                super::watchdog::enqueue_promotion(&mut next, p, now);
             }
         }
         let admission = next.request_with(req, now, |id| flying.contains(id));
@@ -516,7 +542,6 @@ fn decide(
         };
         (admission, existing_host)
     };
-    let key = normalize_work_key(title);
     let quoted = serde_json::to_string(&key).unwrap_or_default();
     let again = match remote_host {
         Some(machine) => format!(
