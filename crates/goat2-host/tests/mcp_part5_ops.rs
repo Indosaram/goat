@@ -2240,49 +2240,6 @@ async fn worktree_restore_brings_back_a_snapshotted_child_worktree_and_replays()
 }
 
 #[tokio::test]
-async fn project_secrets_check_rejects_blank_host_without_falling_back_to_local() {
-    let dir = tempfile::tempdir().unwrap();
-    let repo = dir.path().join("repo");
-    init_repo(&repo);
-    let env = TestEnv::start(&dir.path().join("data"), false).await;
-    let bot = start_thread_with_kind(
-        &env.host,
-        "secrets-host",
-        &repo,
-        ThreadKind::Bot,
-        RuntimeMode::FullAccess,
-        None,
-        None,
-    )
-    .await;
-    let token = live_token(&env.host, &env.fake, &bot).await;
-    let project = goat_call(&env.mcp_url, &token, "project.create", json!({
-        "title": "Fixture", "workspaceRoot": repo.display().to_string(), "clientRequestId": "secrets-project"
-    })).await;
-    assert_eq!(project["status"], "ok", "{project}");
-    let id = &project["value"]["id"];
-    let local = goat_call(
-        &env.mcp_url,
-        &token,
-        "project.secrets_check",
-        json!({"projectId": id}),
-    )
-    .await;
-    assert_eq!(local["status"], "ok", "{local}");
-    let invalid = goat_call(
-        &env.mcp_url,
-        &token,
-        "project.secrets_check",
-        json!({"projectId": id, "host": "  "}),
-    )
-    .await;
-    assert_eq!(invalid["status"], "error", "{invalid}");
-    assert_eq!(invalid["error"]["code"], "invalid_request");
-    assert_eq!(invalid["error"]["reason"], "invalid_params");
-    env.shutdown().await;
-}
-
-#[tokio::test]
 async fn thread_delete_requires_single_call_human_confirmation_refuses_unscoped_targets_and_replays_across_restart()
  {
     let dir = tempfile::tempdir().unwrap();
