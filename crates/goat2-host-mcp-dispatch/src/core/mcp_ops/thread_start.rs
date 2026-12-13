@@ -462,6 +462,23 @@ impl McpSurface {
         {
             return *error;
         }
+        let child_cwd = match args.cwd.clone() {
+            Some(explicit) => explicit,
+            None => match crate::worktree::wiring::resolve_thread_cwd(&parent_card).await {
+                Ok(cwd) => cwd,
+                Err(e) => return err(ErrorCode::Unavailable, "worktree_missing", e.to_string()),
+            },
+        };
+        if args.isolation == Some(goat2_contracts::ThreadStartMcpIsolation::Worktree)
+            && let Err(e) = crate::worktree::preflight::check_repository(
+                &crate::worktree::git::Git::default(),
+                std::path::Path::new(&child_cwd),
+                "workspace",
+            )
+            .await
+        {
+            return crate::mcp::remote_dispatch::worktree_repository_refusal(e);
+        }
         let title = args
             .title
             .clone()
@@ -500,15 +517,6 @@ impl McpSurface {
                 .clone()
                 .unwrap_or_else(|| new_id("call"))
         ));
-        let child_cwd = match args.cwd.clone() {
-            Some(explicit) => explicit,
-            None => match crate::worktree::wiring::resolve_thread_cwd(&parent).await {
-                Ok(cwd) => cwd,
-                Err(e) => {
-                    return err(ErrorCode::Unavailable, "worktree_missing", e.to_string());
-                }
-            },
-        };
         let child_root = std::path::PathBuf::from(&child_cwd);
         // An explicit cwd files the child under the project that holds it (MCP-T3 S6).
         let child_project =

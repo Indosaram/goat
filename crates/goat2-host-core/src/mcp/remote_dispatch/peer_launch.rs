@@ -362,42 +362,6 @@ pub(super) async fn handle_remote_launch(
     .await
 }
 
-/// The refusal of a worktree launch without cwd or projectId, unless this host's default folder
-/// is inside a Git repository. A default folder that cannot be read (an unmounted or stalled
-/// volume, a privacy refusal) is named as such with its retryable folder reason, never as "not a
-/// Git repository" (#4106).
-pub(super) async fn default_folder_refusal(default_cwd: &std::path::Path) -> Option<SurfaceResult> {
-    if let Err(problem) = goat2_host_worktree::folder_access::probe_folder(default_cwd).await {
-        use goat2_host_worktree::folder_access::FolderProblem;
-        let code = match problem.problem {
-            FolderProblem::Missing => ErrorCode::FailedPrecondition,
-            FolderProblem::PermissionDenied => ErrorCode::PermissionDenied,
-            FolderProblem::Io => ErrorCode::Unavailable,
-        };
-        return Some(SurfaceResult::err(
-            code,
-            problem.problem.reason_code(),
-            format!(
-                "A worktree launch without cwd or projectId uses this host's default folder. {}",
-                problem.describe(&format!("That folder ({})", default_cwd.display()))
-            ),
-            true,
-        ));
-    }
-    if default_cwd.ancestors().any(|d| d.join(".git").exists()) {
-        return None;
-    }
-    Some(SurfaceResult::err(
-        ErrorCode::InvalidRequest,
-        "target_required",
-        format!(
-            "A worktree launch on this host needs cwd or projectId: its default folder {} is not a Git repository.",
-            default_cwd.display()
-        ),
-        false,
-    ))
-}
-
 /// A launch result's `cwd` (MCP-T3 S6): where the thread works, absent while its worktree is still
 /// being prepared or failed.
 pub(super) async fn launch_cwds(host: &Host, card: &goat2_contracts::ThreadCard, out: &mut Value) {
@@ -497,14 +461,6 @@ pub(super) async fn execute_remote_launch(
         },
     };
     let wants_worktree = matches!(workspace_strategy, Some(WorkspaceStrategy::Worktree { .. }));
-    let default_cwd = std::path::Path::new(&host.inner.opts.default_cwd);
-    if wants_worktree
-        && bound_project_id.is_none()
-        && cwd.is_none()
-        && let Some(refusal) = default_folder_refusal(default_cwd).await
-    {
-        return refusal;
-    }
     let mut resolved_cwd = cwd;
     if let Some(pid) = &bound_project_id
         && let Ok(projects) = host.inner.forge.projects()
@@ -635,6 +591,20 @@ pub(super) async fn execute_remote_launch(
             .collect();
         ThreadId::new(format!("thr_{}", &digest[..32]))
     });
+    if wants_worktree
+        && launch_id
+            .as_ref()
+            .and_then(|id| host.inner.store.card(id))
+            .is_none()
+        && let Err(error) = goat2_host_worktree::preflight::check_repository(
+            &goat2_host_worktree::git::Git::default(),
+            &workspace_root,
+            "workspace",
+        )
+        .await
+    {
+        return worktree_repository_refusal(error);
+    }
     // The files' identity is reserved with the launch: a recovery names the same files, and the
     // final receipt keeps them (PR 2 review r2).
     let files_digest = granted

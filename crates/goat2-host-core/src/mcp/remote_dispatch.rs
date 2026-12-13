@@ -63,6 +63,39 @@ use goat2_contracts::BotWorkKindKnown;
 // a key; they live in goat2-host-ports (PART_HOT Wave 2 W2-ports) and this path keeps resolving them.
 pub use goat2_host_ports::mcp::remote_dispatch::*;
 
+/// Translate the bounded repository check into an actionable launch refusal.
+pub fn worktree_repository_refusal(
+    error: goat2_host_worktree::preflight::PreflightError,
+) -> SurfaceResult {
+    use goat2_host_worktree::preflight::PreflightError;
+    match &error {
+        PreflightError::FolderUnavailable { problem, .. } => {
+            use goat2_host_worktree::folder_access::FolderProblem;
+            let code = match problem.problem {
+                FolderProblem::Missing => ErrorCode::FailedPrecondition,
+                FolderProblem::PermissionDenied => ErrorCode::PermissionDenied,
+                FolderProblem::Io => ErrorCode::Unavailable,
+            };
+            SurfaceResult::err(code, problem.problem.reason_code(), error.to_string(), true)
+        }
+        PreflightError::NotRepository {
+            check_failed: Some(_),
+            ..
+        } => SurfaceResult::err(
+            ErrorCode::Unavailable,
+            "repository_check_failed",
+            error.to_string(),
+            true,
+        ),
+        _ => SurfaceResult::err(
+            ErrorCode::InvalidRequest,
+            "target_required",
+            error.to_string(),
+            false,
+        ),
+    }
+}
+
 /// Default RPC round-trip timeout over Pen 2.
 pub const DEFAULT_PEER_RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
