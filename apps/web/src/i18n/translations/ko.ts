@@ -66,6 +66,7 @@ import ns_prLink from "./ko/prLink.json";
 import ns_prWatch from "./ko/prWatch.json";
 import ns_preview from "./ko/preview.json";
 import ns_previewSessions from "./ko/previewSessions.json";
+import ns_proofTimeline from "./ko/proofTimeline.json";
 import ns_providers from "./ko/providers.json";
 import ns_pullRequest from "./ko/pullRequest.json";
 import ns_pullRequestPanel from "./ko/pullRequestPanel.json";
@@ -88,6 +89,7 @@ import ns_settings_archived from "./ko/settings.archived.json";
 import ns_settings_bot from "./ko/settings.bot.json";
 import ns_settings_channels from "./ko/settings.channels.json";
 import ns_settings_computerUse from "./ko/settings.computerUse.json";
+import ns_settings_control from "./ko/settings.control.json";
 import ns_settings_developer from "./ko/settings.developer.json";
 import ns_settings_deviceSettings from "./ko/settings.deviceSettings.json";
 import ns_settings_devices from "./ko/settings.devices.json";
@@ -204,6 +206,7 @@ const catalog = {
   ...ns_prWatch,
   ...ns_preview,
   ...ns_previewSessions,
+  ...ns_proofTimeline,
   ...ns_providers,
   ...ns_pullRequest,
   ...ns_pullRequestPanel,
@@ -226,6 +229,7 @@ const catalog = {
   ...ns_settings_bot,
   ...ns_settings_channels,
   ...ns_settings_computerUse,
+  ...ns_settings_control,
   ...ns_settings_developer,
   ...ns_settings_deviceSettings,
   ...ns_settings_devices,
