@@ -236,6 +236,29 @@ describe("BotChat V1ThreadTimeline upgrade & WorkerPanel markdown", () => {
     await act(async () => { option!.click(); await Promise.resolve(); });
     expect(transport.sent).toContainEqual(expect.objectContaining({ type: "change_thread", threadId: card.id, runtimeMode: "approval-required" }));
   });
+  it("shows the desktop port-busy diagnostic in place of the offline banner (#5906)", () => {
+    const prior = (window as { goat2Host?: unknown }).goat2Host;
+    (window as { goat2Host?: unknown }).goat2Host = {
+      getHostEndpoint: () => ({ wsUrl: null, token: null, status: "down", reason: "goat2-host: port 3874 is already used by another process (os error 10048)", reasonKind: "port_busy", port: 3874 }),
+      onHostEndpointChanged: () => () => {},
+    };
+    try {
+      const transport = new TestTransport();
+      const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });
+      const card = makeCard("t-bot-port-busy");
+      const bot: BotRowData = { botId: "main", name: "GOAT", purpose: "", role: "main", face: { shape: "squircle", color: "goat", goat: true }, threadId: card.id, card, state: "working", line: "", updatedAt: card.updatedAt };
+      const host = mount(client, <BotChat bot={bot} onOpenTask={vi.fn()} />);
+      act(() => { transport.setState("closed"); });
+      const diagnostic = host.querySelector("[data-desktop-host-down-banner]");
+      expect(diagnostic?.textContent).toContain("GOAT's port 3874 is already in use");
+      expect(diagnostic?.textContent).toContain("Quit GOAT and open it again to retry after fixing the issue.");
+      expect(diagnostic?.textContent).not.toContain("File › Start Host");
+      expect(host.querySelector('[data-status-banner="offline"]')).toBeNull();
+    } finally {
+      if (prior === undefined) delete (window as { goat2Host?: unknown }).goat2Host;
+      else (window as { goat2Host?: unknown }).goat2Host = prior;
+    }
+  });
   it("keeps a side chat's parent-aware composer controls inside Split", async () => {
     const transport = new TestTransport();
     const client = new HostClient(transport, { outbox: memoryStorage(), cache: null, demo: null });

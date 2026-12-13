@@ -160,6 +160,8 @@ export function deriveStatusBanners(input: {
   readonly usageLimitRecovery?: boolean | undefined;
   readonly lines?: ReadonlyArray<LogLine> | undefined;
   readonly cardStatus?: ThreadCard["status"] | null | undefined;
+  /** A classified desktop host-down diagnostic replaces the generic connectivity banner (#5906). */
+  readonly desktopHostDown?: boolean | undefined;
   readonly locale?: WebLocale | undefined;
 }): ReadonlyArray<StatusBannerItem> {
   const locale = input.locale ?? getWebLocale();
@@ -167,7 +169,7 @@ export function deriveStatusBanners(input: {
   const everConnected = input.everConnected === true;
   const disconnectCount = input.disconnectCount ?? 0;
 
-  if (input.connection === "closed") {
+  if (!input.desktopHostDown && input.connection === "closed") {
     if (input.intentionallyClosed === true) {
       // Clean client shutdown: do not show an alarming host-crash or reconnect banner.
     } else if (everConnected || disconnectCount > 0) {
@@ -191,7 +193,7 @@ export function deriveStatusBanners(input: {
         recovery: "reconnect",
       });
     }
-  } else if (input.connection === "connecting" && everConnected) {
+  } else if (!input.desktopHostDown && input.connection === "connecting" && everConnected) {
     items.push({
       id: "reconnecting",
       kind: "reconnecting",

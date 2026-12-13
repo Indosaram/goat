@@ -42,6 +42,7 @@ import { ContextUsageRing } from "../ContextUsageRing.tsx";
 import { resolveContextWindowFallbackMaxTokens, resolveContextWindowModelDisplayName } from "../contextWindowCatalog.ts";
 import { useManualCompaction } from "../useManualCompaction.ts";
 import { deriveStatusBanners, StatusBanners, useHostDiskCritical } from "../StatusBanners.tsx";
+import { DesktopHostDownBanner, useDesktopHostDownDiagnostic } from "../../app/workspaceParts.tsx";
 import { useNavigate } from "~/npm-shims/tanstack-react-router.tsx";
 import { useWebLocale, webT } from "../../i18n/index.ts";
 import { WorkspaceRestoreBanner } from "../../surfaces.ts";
@@ -261,6 +262,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const locale = useWebLocale();
   const navigate = useNavigate();
   const diskFull = useHostDiskCritical(client);
+  const desktopHostDown = useDesktopHostDownDiagnostic();
   // Stable banner actions: useNavigate's shim returns a new function each render, which made the compiler-memoized
   // StatusBanners re-render on every streamed delta and typed character (timelineStreamingRenders).
   const reconnectNow = useStableCallback(() => client.reconnectNow());
@@ -272,6 +274,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     disconnectCount: snap.disconnectCount,
     intentionallyClosed: snap.intentionallyClosed,
     demo: snap.demo,
+    desktopHostDown: desktopHostDown !== null,
     fenced,
     fencedReason: card?.fenced?.reason ?? null,
     diskFull,
@@ -795,6 +798,7 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
         </div>
       )}
       <div ref={attachComposerArea} data-chat-composer-area="" data-chat-composer-drop-target="" style={{ display: "flex", flexDirection: "column", flexShrink: 0, paddingInlineStart: card || openingThread ? "var(--chat-lane-inset-start, 0px)" : 0, paddingInlineEnd: card || openingThread ? "var(--chat-lane-inset-end, 0px)" : 0 }}>
+        <DesktopHostDownBanner down={desktopHostDown} maxWidth={672} paddingInline="clamp(16px, 4.5cqi, 48px)" />
         <StatusBanners items={statusBanners} maxWidth={672} paddingInline="clamp(16px, 4.5cqi, 48px)" onReconnect={reconnectNow} onOpenStorage={openStorageSettings} workspace={card?.workspace?.worktreePath ? <WorkspaceRestoreBanner key={threadKey(card.id, card.machine)} threadId={threadKey(card.id, card.machine)} worktreePath={card.workspace.worktreePath} runKey={`${thread.activeRunId ?? ""}:${card.status}`} /> : null} />
         {handoffFeedback && handoffFeedback.threadId === viewId && <div style={{ boxSizing: "border-box", maxWidth: 672, margin: "0 auto 6px", paddingInline: "clamp(16px, 4.5cqi, 48px)", width: "100%" }}>
           <WorktreeHandoffResult result={handoffFeedback.result} onDismiss={dismissHandoffFeedback} />
