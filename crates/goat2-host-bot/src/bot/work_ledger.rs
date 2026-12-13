@@ -429,6 +429,30 @@ fn decide(
     };
     let now = super::watchdog::now_ms();
     let remote = remote_host.is_some();
+    // Read log pages outside the ledger lock. Revalidate the card and ledger below.
+    let candidates: Vec<ThreadId> = {
+        let book = book(host);
+        book.ledger
+            .entries
+            .iter()
+            .filter(|e| {
+                &e.bot_id == bot
+                    && e.work_key == normalize_work_key(title)
+                    && e.request_id.as_deref() != Some(request_id)
+                    && e.state == WorkState::Running
+                    && e.run.is_none()
+                    && e.remote.is_none()
+            })
+            .filter_map(|e| e.thread_id.clone())
+            .collect()
+    };
+    let stale: Vec<(ThreadId, u64)> = candidates
+        .into_iter()
+        .filter_map(|thread| {
+            let card = host.store().card(&thread)?;
+            super::watchdog::terminal_preparation(host, &card).then_some((thread, card.applied_seq))
+        })
+        .collect();
     let (admission, existing_host) = {
         let mut book = book(host);
         if remote
@@ -445,6 +469,28 @@ fn decide(
         let flying: std::collections::BTreeSet<String> =
             book.remote_starting.keys().cloned().collect();
         let mut next = book.ledger.clone();
+        // A fresh key must not join an older worker whose setup can never run. Keep
+        // exact-key replay intact, and promote earlier queued work before this request.
+        for (thread, seq) in stale {
+            if !book.starting.contains_key(&thread)
+                && next.entry_for_thread(&thread).is_some_and(|e| {
+                    &e.bot_id == bot
+                        && e.work_key == normalize_work_key(title)
+                        && e.request_id.as_deref() != Some(request_id)
+                        && e.state == WorkState::Running
+                        && e.run.is_none()
+                        && e.remote.is_none()
+                })
+                && host
+                    .store()
+                    .card(&thread)
+                    .is_some_and(|card| card.applied_seq == seq)
+            {
+                if let Some(p) = next.ended(&thread, true, now) {
+                    super::watchdog::enqueue_promotion(&mut next, p, now);
+                }
+            }
+        }
         let admission = next.request_with(req, now, |id| flying.contains(id));
         if let Err(err) = next.save(&path(host)) {
             if remote {

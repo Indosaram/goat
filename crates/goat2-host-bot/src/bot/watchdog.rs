@@ -297,6 +297,18 @@ fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
         return false;
     };
     let thread = &card.id;
+    if card
+        .workspace
+        .as_ref()
+        .is_some_and(|w| w.preparation == Some(goat2_contracts::WorktreePreparation::Failed))
+        && terminal_preparation(host, card)
+    {
+        work_ledger::release_if_never_started(host, thread, now_ms, || {
+            host.store()
+                .card(thread)
+                .is_some_and(|current| current.applied_seq == card.applied_seq)
+        });
+    }
     // A tracked worker's state and whether its entry saw a run: a worker the ledger admitted
     // and bound before its first run ([work_ledger::LaneHold]) shows idle cards that end
     // nothing until it runs (a run it finished unseen is caught up from its log).
@@ -422,6 +434,55 @@ fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
         persist(host, false);
     }
     queued
+}
+
+/// Find the most recent preparation failure and its matching workspace update.
+pub(crate) fn terminal_preparation(host: &Host, card: &ThreadCard) -> bool {
+    use goat2_contracts::{TurnItemBody, WorktreePreparation};
+    let Some(workspace) = card
+        .workspace
+        .as_ref()
+        .filter(|w| w.preparation == Some(WorktreePreparation::Failed))
+    else {
+        return false;
+    };
+    if card.active_run_id.is_some()
+        || card.latest_run_outcome == Some(LatestRunOutcome::StoppedByPerson)
+    {
+        return false;
+    }
+    let mut changed = None;
+    let mut before = u64::MAX;
+    loop {
+        let Ok((lines, older)) = host.store().read_page(&card.id, before, 64) else {
+            return false;
+        };
+        if lines.is_empty() {
+            return false;
+        }
+        before = lines[0].seq;
+        for line in lines.iter().rev() {
+            match &line.event {
+                LogEvent::ThreadChanged(c) if c.workspace.is_some() => {
+                    if changed.is_some() {
+                        return false;
+                    }
+                    changed = Some(c.workspace.as_ref() == Some(&Some(workspace.clone())));
+                }
+                LogEvent::ItemCompleted(done) => {
+                    if let TurnItemBody::WorkspacePreparation { can_retry, .. } = &done.item.body {
+                        return !can_retry && changed == Some(true);
+                    }
+                }
+                LogEvent::RunStarted(_) => return false,
+                _ => {}
+            }
+        }
+        if !older {
+            break;
+        }
+    }
+    false
 }
 
 /// A thread was deleted.
