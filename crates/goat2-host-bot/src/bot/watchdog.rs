@@ -53,7 +53,8 @@ pub use catch_up::FAIL_LOG_READS;
 use catch_up::catch_up;
 #[cfg(any(test, feature = "test-support"))]
 pub use catch_up::{RunEnd, fill_starts};
-pub use dismiss::work_dismissed;
+pub(crate) use dismiss::terminal_preparation;
+pub use dismiss::{removed, work_dismissed};
 use rows::has_open_usage_limit;
 pub(crate) use rows::publish_rows;
 pub use rows::work_rows;
@@ -429,72 +430,6 @@ fn observe_seen(host: &Host, card: &ThreadCard, now_ms: i64) -> bool {
         persist(host, false);
     }
     queued
-}
-
-/// Find the most recent preparation failure and its matching workspace update.
-pub(crate) fn terminal_preparation(host: &Host, card: &ThreadCard) -> bool {
-    use goat2_contracts::{TurnItemBody, WorktreePreparation};
-    let Some(workspace) = card
-        .workspace
-        .as_ref()
-        .filter(|w| w.preparation == Some(WorktreePreparation::Failed))
-    else {
-        return false;
-    };
-    if card.active_run_id.is_some()
-        || card.latest_run_outcome == Some(LatestRunOutcome::StoppedByPerson)
-    {
-        return false;
-    }
-    let mut changed = None;
-    let mut before = u64::MAX;
-    loop {
-        let Ok((lines, older)) = host.store().read_page(&card.id, before, 64) else {
-            return false;
-        };
-        if lines.is_empty() {
-            return false;
-        }
-        before = lines[0].seq;
-        for line in lines.iter().rev() {
-            match &line.event {
-                LogEvent::ThreadChanged(c) if c.workspace.is_some() => {
-                    if changed.is_some() {
-                        return false;
-                    }
-                    changed = Some(c.workspace.as_ref() == Some(&Some(workspace.clone())));
-                }
-                LogEvent::ItemCompleted(done) => {
-                    if let TurnItemBody::WorkspacePreparation { can_retry, .. } = &done.item.body {
-                        return !can_retry && changed == Some(true);
-                    }
-                }
-                LogEvent::RunStarted(_) => return false,
-                _ => {}
-            }
-        }
-        if !older {
-            break;
-        }
-    }
-    false
-}
-
-/// A thread was deleted.
-pub fn removed(host: &Host, thread: &ThreadId, now_ms: i64) {
-    let changed = work_ledger::with(host, |l| {
-        if l.entry_for_thread(thread).is_none() {
-            return false;
-        }
-        if let Some(p) = l.removed(thread, now_ms) {
-            enqueue_promotion(l, p, now_ms);
-        }
-        true
-    });
-    if changed {
-        persist(host, true);
-    }
-    publish_rows(host);
 }
 
 /// Write the ledger after a decision; a progress-only change waits for the next tick.

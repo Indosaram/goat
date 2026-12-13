@@ -325,10 +325,10 @@ pub(crate) fn dismiss_card(
     let mut book = book(host);
     if book.starting.contains_key(&card.id)
         || book.ledger.entry_for_thread(&card.id) != Some(&entry)
-        || !host
+        || host
             .store()
             .card(&card.id)
-            .is_some_and(|current| current.applied_seq == card.applied_seq)
+            .is_none_or(|current| current.applied_seq != card.applied_seq)
     {
         return None;
     }
