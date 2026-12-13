@@ -1,0 +1,21 @@
+{"seq": 137, "at": "2026-12-13T00:17:56.742473Z", "type": "run.started", "runId": "run_6c242e29f4d74cb4a3c7222fbfbcc5b0"}
+{"seq": 138, "at": "2026-12-13T00:17:56.839053Z", "type": "run.accepted", "runId": "run_6c242e29f4d74cb4a3c7222fbfbcc5b0"}
+{"seq": 139, "at": "2026-12-13T00:17:56.839053Z", "type": "input.delivered", "runId": "run_6c242e29f4d74cb4a3c7222fbfbcc5b0", "outcome": "accepted"}
+{"seq": 140, "at": "2026-12-13T00:18:01.969995Z", "type": "request.opened", "runId": "run_6c242e29f4d74cb4a3c7222fbfbcc5b0", "requestId": "cua_9350f4c2a63b6b3ef27747a343af9493", "kind": "approval", "summary": "Allow GOAT 2 Computer Use (Nightly) to control apps"}
+{"seq": 141, "at": "2026-12-13T00:18:07.732558Z", "type": "request.resolved", "requestId": "cua_9350f4c2a63b6b3ef27747a343af9493", "outcome": "cancel", "text": "The host restarted before this request was answered."}
+{"seq": 142, "at": "2026-12-13T00:18:07.732558Z", "type": "run.finished", "runId": "run_6c242e29f4d74cb4a3c7222fbfbcc5b0", "outcome": "interrupted", "reason": "The host restarted before the run finished."}
+{"seq": 145, "at": "2026-12-13T00:19:13.242748Z", "type": "run.started", "runId": "run_9d538a8767534ee6888b09b93336f9c6"}
+{"seq": 146, "at": "2026-12-13T00:19:13.3122Z", "type": "run.accepted", "runId": "run_9d538a8767534ee6888b09b93336f9c6"}
+{"seq": 147, "at": "2026-12-13T00:19:13.3122Z", "type": "input.delivered", "runId": "run_9d538a8767534ee6888b09b93336f9c6", "outcome": "accepted"}
+{"seq": 148, "at": "2026-12-13T00:19:17.775811Z", "type": "request.opened", "runId": "run_9d538a8767534ee6888b09b93336f9c6", "requestId": "cua_3915de69c9116a91a87d2090d5d8f6a0", "kind": "approval", "summary": "Allow GOAT 2 Computer Use (Nightly) to control apps"}
+{"seq": 149, "at": "2026-12-13T00:19:34.9867Z", "type": "request.resolved", "requestId": "cua_3915de69c9116a91a87d2090d5d8f6a0", "outcome": "cancel", "text": "The host restarted before this request was answered."}
+{"seq": 150, "at": "2026-12-13T00:19:34.9867Z", "type": "run.finished", "runId": "run_9d538a8767534ee6888b09b93336f9c6", "outcome": "interrupted", "reason": "The host restarted before the run finished."}
+{"seq": 156, "at": "2026-12-13T00:25:04.910665Z", "type": "request.opened", "runId": "run_2ad1c382e6fc42f29c847343fa3151a1", "requestId": "cua_c880fec6b7935bc6b32fc6c2b1a05f8b", "kind": "approval", "summary": "Allow GOAT 2 Computer Use (Nightly) to control apps"}
+{"seq": 160, "at": "2026-12-13T00:25:30.898704Z", "type": "request.resolved", "requestId": "cua_c880fec6b7935bc6b32fc6c2b1a05f8b", "outcome": "cancel", "text": "the run ended"}
+{"seq": 3, "at": "2026-12-13T00:23:27.827566Z", "type": "run.started", "runId": "run_9cecff11d55a4fdca04a4f2e3fbd6e95"}
+{"seq": 4, "at": "2026-12-13T00:23:27.89764Z", "type": "run.accepted", "runId": "run_9cecff11d55a4fdca04a4f2e3fbd6e95"}
+{"seq": 5, "at": "2026-12-13T00:23:27.89764Z", "type": "input.delivered", "runId": "run_9cecff11d55a4fdca04a4f2e3fbd6e95", "outcome": "accepted"}
+{"seq": 6, "at": "2026-12-13T00:23:30.245361Z", "type": "item.completed", "runId": "run_9cecff11d55a4fdca04a4f2e3fbd6e95"}
+{"seq": 7, "at": "2026-12-13T00:23:33.7983Z", "type": "request.opened", "runId": "run_9cecff11d55a4fdca04a4f2e3fbd6e95", "requestId": "cua_643f1eed3ef6775078aad196605307a1", "kind": "approval", "summary": "Allow GOAT 2 Computer Use (Nightly) to control apps"}
+{"seq": 8, "at": "2026-12-13T00:23:46.342765Z", "type": "request.resolved", "requestId": "cua_643f1eed3ef6775078aad196605307a1", "outcome": "cancel", "text": "The host restarted before this request was answered."}
+{"seq": 9, "at": "2026-12-13T00:23:46.342765Z", "type": "run.finished", "runId": "run_9cecff11d55a4fdca04a4f2e3fbd6e95", "outcome": "interrupted", "reason": "The host restarted before the run finished."}
