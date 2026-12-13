@@ -69,23 +69,23 @@ PLATFORM="${PLATFORM_OVERRIDE:-$(detect_platform)}"
 case "$PLATFORM" in
   darwin-universal)
     EXT=tar.gz
-    SHA256=TODO-PHASE2-darwin-universal-sha256
+    SHA256=d7d8c14d17d0eabf897778085ded3f74ccb356e36f9f7cecf5663f485a302eca
     ;;
   linux-arm64)
     EXT=tar.gz
-    SHA256=TODO-PHASE2-linux-arm64-sha256
+    SHA256=6bd0bdaade731e26e410cc6f99818d101eed8f45d6de9d91bc04f444113224b4
     ;;
   linux-x86_64)
     EXT=tar.gz
-    SHA256=TODO-PHASE2-linux-x86_64-sha256
+    SHA256=f93dd015ca15dc370513e92725bffb7d81bed34392004028a0093a3bfbecd4b6
     ;;
   windows-x86_64)
     EXT=zip
-    SHA256=TODO-PHASE2-windows-x86_64-sha256
+    SHA256=03a2d263be238e4589ddcbc011e995c66d27d0169179091b428c5331dfabf8cd
     ;;
   windows-arm64)
     EXT=zip
-    SHA256=TODO-PHASE2-windows-arm64-sha256
+    SHA256=c2410c76cf03364d23fafdf1b7ff3dda1eff113b905098c5213f805332a7cac6
     ;;
   *)
     echo "fetch-cua-driver: unsupported platform '$PLATFORM'" >&2
