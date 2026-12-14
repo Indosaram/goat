@@ -75,6 +75,8 @@ const PEN_PATH_READ_TIMEOUT = "2 seconds";
 export interface AdoptableReplacement {
   readonly connection: ConnectionDriver.RouteConnection;
   readonly scope: Scope.Closeable;
+  /** The supervisor's path-event count this socket was proven fresh against (it dialed or answered after it). */
+  readonly confirmedPathEvents?: number;
 }
 
 type ResumeRaceOutcome = "kept" | "replaced" | "dead" | "closing";
@@ -104,7 +106,7 @@ export function unansweredRequestCheckInterval(
 }
 
 export function makeConnectedLeaseMonitor<
-  Lease extends ConnectionDriver.EnvironmentConnectionLease,
+  Lease extends ConnectionDriver.EnvironmentConnectionLease & { readonly confirmedPathEvents?: number },
 >(input: {
   readonly target: ConnectionTarget;
   readonly loopback: boolean;
@@ -125,6 +127,11 @@ export function makeConnectedLeaseMonitor<
    * connection attempt adopts it instead of dialing; whoever holds it closes its scope.
    */
   readonly adoptReplacement?: (replacement: AdoptableReplacement) => Effect.Effect<void>;
+  /**
+   * Path events (network back online, the network-changed wakeup) the supervisor counted as they were signalled, so a
+   * count survives the queue between one lease and the next.
+   */
+  readonly pathEvents?: Effect.Effect<number>;
   /** Last wake-probe answer time (ms) by path kind, kept by the supervisor across leases. */
   readonly probeAnswerTimes?: Ref.Ref<ReadonlyMap<string, number>>;
 }) {
@@ -141,6 +148,7 @@ export function makeConnectedLeaseMonitor<
     isActiveSocket = Effect.succeed(true),
     adoptReplacement,
     probeAnswerTimes,
+    pathEvents,
   } = input;
   const isPenTarget = target._tag === "Goat2PenConnectionTarget";
   const readPenPath = (connection: ConnectionDriver.RouteConnection) =>
@@ -372,7 +380,11 @@ export function makeConnectedLeaseMonitor<
                   }
                   handedOff = true;
                   handoff.handedOff = true;
-                  yield* adoptReplacement({ connection, scope });
+                  yield* adoptReplacement({
+                    connection,
+                    scope,
+                    ...(confirmedAt === undefined ? {} : { confirmedPathEvents: confirmedAt }),
+                  });
                   return true;
                 }),
               );
@@ -396,6 +408,7 @@ export function makeConnectedLeaseMonitor<
     adopt: NonNullable<typeof adoptReplacement>,
     awaitingReply: Effect.Effect<boolean> | undefined,
     handoff: Handoff,
+    networkSignals: Effect.Effect<number>,
   ) {
     let handedOff = false;
     return yield* Effect.acquireUseRelease(
@@ -409,6 +422,8 @@ export function makeConnectedLeaseMonitor<
           );
           if (Exit.isFailure(opened)) return "failed" as UpgradeOutcome;
           const connection = opened.value;
+          // The upgrade dial is fresh against the path events counted when it connected.
+          const dialSignals = yield* networkSignals;
           const path = yield* readPenPath(connection);
           // Only a path read as relay says this network offers no direct route; an unknown one is a failed probe.
           if (path !== "direct") return (path === "relay" ? "not-better" : "failed") as UpgradeOutcome;
@@ -420,7 +435,7 @@ export function makeConnectedLeaseMonitor<
               if (awaitingReply !== undefined && (yield* awaitingReply)) return false;
               handedOff = true;
               handoff.handedOff = true;
-              yield* adopt({ connection, scope });
+              yield* adopt({ connection, scope, confirmedPathEvents: dialSignals });
               return true;
             }),
           );
@@ -531,9 +546,9 @@ export function makeConnectedLeaseMonitor<
      * Path events this lease has seen. A race remembers the count it started at: a later event means its evidence
      * (an answer, a dial) may predate the latest move.
      */
-    let networkSignals = 0;
+    let localSignals = 0;
     let raceStartSignals = 0;
-    const readNetworkSignals = Effect.sync(() => networkSignals);
+    const readNetworkSignals = pathEvents ?? Effect.sync(() => localSignals);
     /** Armed by the first path event a path-started race outlives; never moved by later ones. */
     let raceRestart: Fiber.Fiber<void> | undefined;
     let raceHandoff: Handoff = { handedOff: false };
@@ -616,9 +631,21 @@ export function makeConnectedLeaseMonitor<
         raceIsWake = true;
         raceFromNetwork = fromNetwork;
         raceTimeout = timeout;
-        raceStartSignals = networkSignals;
+        raceStartSignals = yield* readNetworkSignals;
         return false;
       });
+    // A replacement adopted after a path event it was not confirmed against (the event landed during the handover,
+    // between the last lease's final check and this monitor): check it on the current path now.
+    if (
+      isPenTarget &&
+      lease.confirmedPathEvents !== undefined &&
+      (yield* readNetworkSignals) !== lease.confirmedPathEvents &&
+      (yield* isActiveSocket) &&
+      (yield* currentNetwork) !== "offline"
+    ) {
+      const timeout = probeTimeoutFor({ _tag: "Wakeup", reason: "network-changed" }, routeKind) ?? "15 seconds";
+      if (yield* startWakeRace(timeout, true)) return true;
+    }
     for (;;) {
       const event = yield* Effect.raceAllFirst([
         takeSignal.pipe(Effect.map((signal) => ({ _tag: "Signal" as const, signal }))),
@@ -682,13 +709,13 @@ export function makeConnectedLeaseMonitor<
         }
         upgradeHandoff = { handedOff: false };
         upgrade = yield* Effect.forkChild(
-          upgradeProbe(openUpgrade, adoptReplacement, lease.session.awaitingReply, upgradeHandoff),
+          upgradeProbe(openUpgrade, adoptReplacement, lease.session.awaitingReply, upgradeHandoff, readNetworkSignals),
         );
         continue;
       }
       if (event._tag === "RaceRestartDue") {
         raceRestart = undefined;
-        if (race === undefined || networkSignals === raceStartSignals) continue;
+        if (race === undefined || (yield* readNetworkSignals) === raceStartSignals) continue;
         if ((yield* currentNetwork) === "offline") continue;
         // A path-started race still unsettled the cutover after a later path event: its dial may hang on the path that
         // moved. Restart it on the current one.
@@ -699,7 +726,7 @@ export function makeConnectedLeaseMonitor<
       if (event._tag === "ResumeRace") {
         race = undefined;
         yield* stopRaceRestart;
-        const moved = raceIsWake && networkSignals !== raceStartSignals;
+        const moved = raceIsWake && (yield* readNetworkSignals) !== raceStartSignals;
         if (event.outcome === "kept") {
           // The answer may predate the latest path event: confirm with a probe sent now (the new race dials only if
           // the socket stays silent past the grace).
@@ -749,11 +776,11 @@ export function makeConnectedLeaseMonitor<
             yield* Ref.set(probeUnanswered, true);
             raceHandoff = { handedOff: false };
             race = yield* Effect.forkChild(
-              resumeRace(lease, unansweredProbeTimeout, undefined, undefined, undefined, raceHandoff),
+              resumeRace(lease, unansweredProbeTimeout, undefined, readNetworkSignals, undefined, raceHandoff),
             );
             raceIsWake = false;
             raceFromNetwork = false;
-            raceStartSignals = networkSignals;
+            raceStartSignals = yield* readNetworkSignals;
           }
           continue;
         }
@@ -802,7 +829,7 @@ export function makeConnectedLeaseMonitor<
       const pathEvent =
         (next._tag === "NetworkChanged" && next.network === "online") ||
         (next._tag === "Wakeup" && next.reason === "network-changed");
-      if (pathEvent) networkSignals += 1;
+      if (pathEvent && pathEvents === undefined) localSignals += 1;
       const active = yield* isActiveSocket;
       if (pathEvent) relayConfirmedOnPath = false;
       if (upgradable && upgrade === undefined) {

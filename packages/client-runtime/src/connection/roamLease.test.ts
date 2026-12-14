@@ -495,3 +495,38 @@ describe("stopping a race at its handover", () => {
     }).pipe(Effect.provide(TestClock.layer())),
   );
 });
+
+describe("a path event during the handover itself", () => {
+  it.effect("an event after the last confirmation but before the next lease starts gets a fresh probe", () =>
+    Effect.gen(function* () {
+      let session2Dead = false;
+      const h = yield* connectedPen({
+        probe: (session) =>
+          session === 1 ? Effect.never : session === 2 ? Effect.suspend(() => (session2Dead ? Effect.never : Effect.void)) : Effect.void,
+        replacement: () => virtualDelay("300 millis"),
+      });
+      // The moment subscribers see session 2 published (inside the handover, before its lease's monitor runs), the
+      // phone moves again and session 2 dies with it.
+      yield* SubscriptionRef.changes(h.supervisor.session).pipe(
+        Stream.filter((session) => Option.isSome(session) && h.sessionNumber(session.value) === 2),
+        Stream.take(1),
+        Stream.runForEach(() =>
+          Effect.gen(function* () {
+            session2Dead = true;
+            yield* h.wake("network-changed");
+          }),
+        ),
+        Effect.forkScoped,
+      );
+      yield* h.wake("application-active-long");
+      yield* settle;
+      yield* TestClock.adjust(ms(RESUME_PROBE_GRACE_MS + 300));
+      yield* settle;
+      yield* TestClock.adjust("5 seconds");
+      // Before: the event was drained with the old lease's queue and session 2 stayed "connected" over a dead socket.
+      expect(yield* sessionNumber(h)).toBe(3);
+      expect((yield* state(h)).phase).toBe("connected");
+      expect(yield* openSessions(h)).toBe(1);
+    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+  );
+});

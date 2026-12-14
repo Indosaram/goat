@@ -78,6 +78,8 @@ const BETTER_ROUTE_COOLDOWN_MS = 300_000;
 type ConnectedLease = ConnectionDriver.EnvironmentConnectionLease & {
   readonly activeRoute: ConnectionRoute | undefined;
   readonly generation: number;
+  /** An adopted replacement: the path-event count it was proven fresh against. */
+  readonly confirmedPathEvents?: number;
 };
 
 export type SupervisorSignal =
@@ -325,9 +327,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       }
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
       return {
-        ...connection,
-        refusedRouteIds: [],
-      } satisfies ConnectionDriver.EnvironmentConnectionLease;
+        lease: { ...connection, refusedRouteIds: [] } satisfies ConnectionDriver.EnvironmentConnectionLease,
+        confirmedPathEvents: held.value.confirmedPathEvents,
+      };
     }),
   );
 
@@ -438,7 +440,15 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     yield* SubscriptionRef.set(state, merged);
   });
 
+  /** Path events as they are signalled; the lease monitors read it, so none is lost between two leases. */
+  const pathEvents = yield* Ref.make(0);
   const signal = Effect.fn("EnvironmentSupervisor.signal")(function* (next: SupervisorSignal) {
+    if (
+      (next._tag === "NetworkChanged" && next.network === "online") ||
+      (next._tag === "Wakeup" && next.reason === "network-changed")
+    ) {
+      yield* Ref.update(pathEvents, (count) => count + 1);
+    }
     if (
       next._tag === "ConnectRequested" ||
       next._tag === "RetryRequested" ||
@@ -888,6 +898,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     }),
     adoptReplacement,
     probeAnswerTimes,
+    pathEvents: Ref.get(pathEvents),
   });
 
   const runAttempt = Effect.fnUntraced(function* (
@@ -908,7 +919,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     // A replacement the last lease already authenticated (a resume race or an upgrade it won) takes over in place:
     // the old session stays published until this one replaces it, with no "connecting" in between, no setup slot
     // and no dial. One that cannot be adopted any more closed in takeReplacement; this attempt then dials.
-    const handover = yield* takeReplacement;
+    const taken = yield* takeReplacement;
+    const handover = taken?.lease;
     const switchingTo = handover === undefined ? yield* Ref.get(preferredRouteId) : Option.none<string>();
     if (handover === undefined) {
       yield* clearLease;
@@ -1146,6 +1158,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       ...active.lease,
       activeRoute: savedRoutes.find((route) => connectionRouteId(route.target) === activeRouteId),
       generation,
+      ...(taken?.confirmedPathEvents === undefined ? {} : { confirmedPathEvents: taken.confirmedPathEvents }),
     };
     const refusedRouteIds = yield* Ref.updateAndGet(refusedRoutes, (known) =>
       mergeRefusedRoutes(
@@ -1216,11 +1229,12 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       // unsubscribe over the old wire, which closes right after with this attempt's scope. The next attempt adopts it
       // without a dial; a connection no longer wanted, a suspension or a route gone meanwhile takes the clear path.
       const held = connectedExit.value ? yield* Ref.get(heldReplacement) : Option.none<HeldReplacement>();
+      // The route check yields first, so a disconnect or suspension landing meanwhile is read after it.
       if (
         Option.isSome(held) &&
+        (yield* heldRouteUsable(held.value)) &&
         (yield* Ref.get(intent)).desired &&
-        !(yield* Ref.get(suspended)) &&
-        (yield* heldRouteUsable(held.value))
+        !(yield* Ref.get(suspended))
       ) {
         yield* SubscriptionRef.set(prepared, Option.some(held.value.connection.prepared));
         yield* SubscriptionRef.set(session, Option.some(held.value.connection.session));
