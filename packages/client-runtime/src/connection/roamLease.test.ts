@@ -464,3 +464,34 @@ describe("upgrade probes", () => {
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   );
 });
+
+describe("stopping a race at its handover", () => {
+  it.effect("an offline signal at any millisecond around the handover never leaves more than one session open", () =>
+    Effect.gen(function* () {
+      // Replacement dial starts at the 150 ms grace and connects 300 ms later: the handover lands near 450 ms.
+      for (let at = 440; at <= 460; at++) {
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const h = yield* connectedPen({
+              probe: (session) => (session === 1 ? Effect.never : Effect.void),
+              replacement: () => virtualDelay("300 millis"),
+            });
+            yield* h.wake("application-active-long");
+            yield* settle;
+            yield* TestClock.adjust(ms(at));
+            yield* h.setNetworkStatus("offline");
+            yield* settle;
+            yield* TestClock.adjust("4 seconds");
+            expect(yield* Ref.get(h.maxOpenSessions), String(at)).toBeLessThanOrEqual(2);
+            yield* h.setNetworkStatus("online");
+            yield* settle;
+            yield* TestClock.adjust("5 seconds");
+            expect((yield* state(h)).phase, String(at)).toBe("connected");
+            expect(yield* openSessions(h), String(at)).toBe(1);
+            expect(yield* Ref.get(h.maxOpenSessions), String(at)).toBeLessThanOrEqual(2);
+          }),
+        );
+      }
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+});
