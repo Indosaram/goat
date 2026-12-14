@@ -116,3 +116,7 @@ git diff --check bb53137d1d HEAD
 ```
 
 NOT RUN: Fleet benchmark, full unfiltered package suites, a combined speed build, native app builds, physical path changes, device battery profiling, CI, PR or release.
+
+## Combined review follow-up
+
+Grok's first combined review passed the supervisor-wide path-event count, closed candidate handling, credential refusal and burst pacing. It identified one P1, accepted after tracing `connectedLease.ts:764-775,901-925` at `7d87ce32e0`. A long foreground return can arrive while the offline probe owns the lease. That monitor consumes the wake, so the supervisor never sees the instruction to retry past a potentially stale offline report. The fix must retain that one wake only through the current probe, leave its original three-second deadline intact, keep an answering session and never schedule repeated retries in a real outage. This preserves the final lease's decision to release silent offline sessions. A concurrent stop can still delay a refusal recorded by an already finishing race or upgrade. A later dial checks admission again.

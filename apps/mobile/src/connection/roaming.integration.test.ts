@@ -941,3 +941,34 @@ it("does not keep a live relay or repeat upgrade dials after the machine unlists
       expect(pen.openSocket).toHaveBeenCalledTimes(2);
     }),
   ));
+
+it("uses a long wake delayed by eviction exactly once when the offline probe stays silent", () =>
+  run(
+    Effect.gen(function* () {
+      const h = yield* setup;
+      app("background");
+      yield* tick(12_000);
+      h.silent.add("1");
+      h.advanceLog(cuts[1]!);
+      network("NONE");
+      yield* settle;
+      const eviction = Promise.withResolvers<number>();
+      pen.evictPenTunnelSessions.mockImplementationOnce(() => eviction.promise);
+      try {
+        app("active");
+        yield* tick(500);
+        expect(pen.evictPenTunnelSessions).toHaveBeenCalledTimes(1);
+        yield* tick(2_499);
+        expect(pen.openSocket).toHaveBeenCalledTimes(1);
+        yield* tick(1);
+        yield* h.waitFor(() => h.synced() === 2);
+        expect(h.projection().messages.at(-1)?.id).toBe("msg_a_2");
+        expect(yield* h.state).toMatchObject({ phase: "connected", generation: 2 });
+        expect(h.hosts.get("1")!.socket.readyState).toBe(3);
+      } finally {
+        eviction.resolve(0);
+      }
+      yield* tick(10_000);
+      expect(pen.openSocket).toHaveBeenCalledTimes(2);
+    }),
+  ));

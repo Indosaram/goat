@@ -128,6 +128,35 @@ describe("connected lease while the device is offline in the foreground", () => 
     }).pipe(Effect.provide(TestClock.layer())),
   );
 
+  it.effect("duplicate long wakes during one offline check allow only one attempt into a real outage", () =>
+    Effect.gen(function* () {
+      const h = yield* connected({ probe: () => Effect.never });
+      yield* h.setNetworkStatus("offline");
+      yield* TestClock.adjust("500 millis");
+      yield* h.wake("application-active-long");
+      yield* h.wake("application-active-long");
+      yield* TestClock.adjust("2500 millis");
+      expect(yield* Ref.get(h.sessionCount)).toBe(2);
+      yield* TestClock.adjust("3 seconds");
+      expect(yield* phase(h)).toBe("offline");
+      expect(yield* openSessions(h)).toBe(0);
+      yield* TestClock.adjust("1 minute");
+      expect(yield* Ref.get(h.sessionCount)).toBe(2);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("an answering offline probe consumes a long wake without replacing a healthy socket", () =>
+    Effect.gen(function* () {
+      const h = yield* connected({ probe: () => virtualDelay("1 second") });
+      yield* h.setNetworkStatus("offline");
+      yield* TestClock.adjust("500 millis");
+      yield* h.wake("application-active-long");
+      yield* TestClock.adjust("1 minute");
+      expect(yield* phase(h)).toBe("connected");
+      expect(yield* Ref.get(h.sessionCount)).toBe(1);
+    }).pipe(Effect.provide(TestClock.layer())),
+  );
+
   it.effect("a primary target keeps today's behaviour: device offline is unknown for it", () =>
     Effect.gen(function* () {
       const h = yield* connected({ primary: true, probe: () => Effect.never });
