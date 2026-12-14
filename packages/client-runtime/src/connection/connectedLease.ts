@@ -327,11 +327,22 @@ export function makeConnectedLeaseMonitor<
               return true;
             }),
           );
-          for (let waited = 0; ; waited += PEN_UPGRADE_IDLE_POLL_MS) {
-            if (yield* handOverIfIdle) return "upgraded" as UpgradeOutcome;
-            if (waited >= PEN_UPGRADE_IDLE_WAIT_MS) return "busy" as UpgradeOutcome;
-            yield* Effect.sleep(Duration.millis(PEN_UPGRADE_IDLE_POLL_MS));
-          }
+          const waitForIdle = Effect.gen(function* () {
+            for (let waited = 0; ; waited += PEN_UPGRADE_IDLE_POLL_MS) {
+              if (yield* handOverIfIdle) return "upgraded" as UpgradeOutcome;
+              if (waited >= PEN_UPGRADE_IDLE_WAIT_MS) return "busy" as UpgradeOutcome;
+              yield* Effect.sleep(Duration.millis(PEN_UPGRADE_IDLE_POLL_MS));
+            }
+          });
+          // The direct session can close while it waits for the relay one to go idle (its ready stays a success):
+          // one that closed is never handed over.
+          const outcome = yield* Effect.raceFirst(
+            waitForIdle,
+            connection.session.closed.pipe(Effect.exit, Effect.as("failed" as UpgradeOutcome)),
+          );
+          // A close that lands as the handover runs loses to it: the session was handed over, and its own close
+          // event ends the lease that adopts it.
+          return handedOff ? ("upgraded" as UpgradeOutcome) : outcome;
         }),
       (scope, exit) => (handedOff ? Effect.void : Scope.close(scope, exit)),
     );
