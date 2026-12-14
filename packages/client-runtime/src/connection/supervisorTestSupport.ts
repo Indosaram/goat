@@ -84,6 +84,8 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
   readonly awaitingReplyFor?: (session: number) => Effect.Effect<boolean>;
   /** Runs as each session opens (full dial, replacement or upgrade), before any of its effects run. */
   readonly onSessionOpened?: (session: number) => void;
+  /** Runs as each session's scope releases it (its socket closed). */
+  readonly onSessionReleased?: (session: number) => void;
   readonly pingInterval?: Duration.Input;
   readonly openProbeSocket?: ConnectionDriver.EnvironmentConnectionLease["openProbeSocket"];
   /**
@@ -175,7 +177,10 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
         ...(options?.pingInterval === undefined ? {} : { pingInterval: options.pingInterval }),
         closed: Deferred.await(closed),
       } satisfies RpcSession.RpcSession),
-      () => Ref.update(releaseCount, (count) => count + 1),
+      () =>
+        Ref.update(releaseCount, (count) => count + 1).pipe(
+          Effect.andThen(Effect.sync(() => options?.onSessionReleased?.(attempt))),
+        ),
     );
     sessionNumbers.set(session, attempt);
     return session;

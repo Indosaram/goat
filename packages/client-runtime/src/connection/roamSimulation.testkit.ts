@@ -15,7 +15,7 @@ import type * as ConnectionWakeups from "./wakeups.ts";
 
 // A deterministic Wi-Fi <-> cellular roam on the real supervisor and lease monitor (TestClock, fake Pen driver).
 // Sockets live on an interface: one on a Wi-Fi the phone left is dead (silent, no close event until the 90 s
-// silence watchdog), one on cellular stays alive after the phone joins Wi-Fi, and a Wi-Fi blip of a few seconds
+// silence watchdog), one on cellular keeps working after the phone joins Wi-Fi, and a Wi-Fi blip of a few seconds
 // keeps its sockets. Wi-Fi sessions are direct, cellular ones ride the relay. Each script mixes handoffs through
 // a brief offline, handoffs without one, returns to Wi-Fi, blips, short and long foreground returns (some after a
 // roam while away, with the network change and the foreground wake landing together), duplicate network-changed
@@ -28,12 +28,22 @@ type Iface = "wifi" | "cellular";
 
 interface SimSession {
   readonly iface: Iface;
+  kind: "dial" | "replacement" | "upgrade";
   dead: boolean;
   deadAt: number;
+  released: boolean;
+  connected: boolean;
   frames: number;
-  current: boolean;
 }
 
+/**
+ * One script's counts. Every number is classified the same way whatever the code under test does.
+ *
+ * avoidableReconnects (the headline) counts, once per session swap, a swap a working path could have spared the
+ * person: the old socket still worked and the new one is no better a path (healthySwaps), or the swap tore every
+ * subscription down (session none) and showed a disconnect although its replacement was already authenticated
+ * (handoverTeardowns). Swaps away from a dead socket onto a socket in hand without a gap are necessary and not counted.
+ */
 export interface RoamMetrics {
   readonly seed: number;
   /** Signals the supervisor saw: connectivity changes plus wakeups. */
@@ -45,41 +55,40 @@ export interface RoamMetrics {
   readonly upgradeDials: number;
   /** Sockets opened that never carried the session. */
   readonly wastedDials: number;
-  /** Replacement dials opened while the session's own socket still worked. */
-  readonly replacementsBesideHealthy: number;
   /** Replacement and upgrade dials that never carried the session. */
   readonly wastedReplacements: number;
   readonly wastedUpgrades: number;
-  /** In-band probes sent to a socket that would have answered (a healthy socket, network up). */
-  readonly healthyProbes: number;
-  /** Times the state left "connected" while the client wanted the connection (connecting, offline or backoff shown). */
-  readonly droppedReadyEpochs: number;
-  /** Of those: an authenticated replacement was already in hand (back to connected at once, no dial). */
-  readonly handoverDrops: number;
-  /** Of those: the old socket still worked (a blip it survived, or a race lost to a slow answer). */
-  readonly healthyDrops: number;
-  /** Times the session went to none (every live subscription torn down until a new one). */
-  readonly sessionGaps: number;
+  /** Upgrade dials stopped before they connected (a race or an offline stopped them). */
+  readonly interruptedUpgrades: number;
+  /** Replacement dials opened while the session's own socket still worked. */
+  readonly replacementsBesideHealthy: number;
+  /** In-band probes sent to a socket that answered them. */
+  readonly answeredProbes: number;
   /** The session moved to another socket. */
   readonly sessionSwaps: number;
   /** Of those: to a direct path from a relay one (an upgrade). */
   readonly upgradeSwaps: number;
   /** Of those: the old socket still worked and the new one is no better a path. */
   readonly healthySwaps: number;
-  /**
-   * Reconnects a working path could have spared, counted once per session swap: the old socket still worked (and the
-   * new one is no upgrade), or the swap showed a disconnect although its replacement was already authenticated.
-   */
+  /** Of those: the swap went through session none and a status drop with its replacement already in hand. */
+  readonly handoverTeardowns: number;
   readonly avoidableReconnects: number;
+  /** Times the session went to none (every subscription torn down until a new session). */
+  readonly sessionGaps: number;
+  /** Status left "connected" and came back at the same instant (no time passed, a supervisor transition). */
+  readonly zeroDurationDrops: number;
+  /** Status left "connected" and stayed away while a network was up (what a person can see; 200 ms resolution). */
+  readonly visibleInterruptions: number;
+  /** Time those spent away from "connected" with a network up (ms). */
+  readonly visibleDegradedMs: number;
   /** Recovery after the session's socket died, from the moment a network was there again (ms). */
   readonly recoveryP50Ms: number;
   readonly recoveryP95Ms: number;
   readonly recoveryMaxMs: number;
+  readonly recoveries: number;
   readonly unrecovered: number;
-  /** "connected" shown over a dead socket (ms, 200 ms resolution). */
+  /** "connected" shown over a dead, released or missing session (ms, 200 ms resolution). */
   readonly falseConnectedMs: number;
-  /** Not "connected" while a network was up (ms, 200 ms resolution). */
-  readonly notConnectedOnlineMs: number;
 }
 
 const PEN_TARGET = new Goat2PenConnectionTarget({
@@ -114,19 +123,19 @@ type Action =
   | { readonly _tag: "Wake"; readonly reason: ConnectionWakeups.ConnectionWakeup }
   | { readonly _tag: "Stream"; readonly on: boolean };
 
-interface Step {
+export interface RoamStep {
   readonly at: number;
   readonly action: Action;
 }
 
-/** The scripted events for one seed: episodes 6-40 s apart. */
-export function roamScript(seed: number, episodes: number): ReadonlyArray<Step> {
+/** The scripted events for one seed: episodes 6-40 s apart, times relative to the script's start. */
+export function roamScript(seed: number, episodes: number): ReadonlyArray<RoamStep> {
   const random = lcg(seed);
   const between = (low: number, high: number) => Math.round(low + random() * (high - low));
-  const steps: Step[] = [];
+  const steps: Array<RoamStep & { readonly order: number }> = [];
   let at = 5_000;
   let net: Iface = "wifi";
-  const push = (offset: number, action: Action) => steps.push({ at: at + offset, action });
+  const push = (offset: number, action: Action) => steps.push({ at: at + offset, action, order: steps.length });
   const networkChanged = (offset: number) => {
     push(offset, { _tag: "Wake", reason: "network-changed" });
     // A second path event for the same move (native monitor and expo-network, a debounced VPN re-read).
@@ -138,8 +147,8 @@ export function roamScript(seed: number, episodes: number): ReadonlyArray<Step> 
     if (roll < 0.2 && net === "wifi") {
       // Walk out of Wi-Fi: a brief offline, then cellular.
       const gap = between(400, 2_500);
-      push(1, { _tag: "Kill", iface: "wifi" });
       push(1, { _tag: "Net", to: "offline" });
+      push(1, { _tag: "Kill", iface: "wifi" });
       push(gap, { _tag: "Net", to: "cellular" });
       networkChanged(gap + between(100, 500));
       net = "cellular";
@@ -166,8 +175,7 @@ export function roamScript(seed: number, episodes: number): ReadonlyArray<Step> 
       // A return after 10 s+; sometimes the phone roamed while away and both wakeups land together.
       if (random() < 0.45) {
         const to: Iface = net === "wifi" ? "cellular" : "wifi";
-        if (net === "wifi") push(1, { _tag: "Kill", iface: "wifi" });
-        else push(1, { _tag: "Kill", iface: "cellular" });
+        push(1, { _tag: "Kill", iface: net });
         push(1, { _tag: "Net", to });
         net = to;
         if (random() < 0.5) {
@@ -186,7 +194,23 @@ export function roamScript(seed: number, episodes: number): ReadonlyArray<Step> 
     }
     at += between(6_000, 40_000);
   }
-  return steps.sort((left, right) => left.at - right.at);
+  return steps
+    .sort((left, right) => left.at - right.at || left.order - right.order)
+    .map(({ at: stepAt, action }) => ({ at: stepAt, action }));
+}
+
+/** Supervisor-visible events in a script: connectivity changes and wakeups. */
+export function roamEventCount(script: ReadonlyArray<RoamStep>): number {
+  let offline = false;
+  let events = 0;
+  for (const { action } of script) {
+    if (action._tag === "Wake") events += 1;
+    if (action._tag === "Net" && (action.to === "offline") !== offline) {
+      offline = action.to === "offline";
+      events += 1;
+    }
+  }
+  return events;
 }
 
 const percentile = (values: ReadonlyArray<number>, share: number) => {
@@ -195,22 +219,18 @@ const percentile = (values: ReadonlyArray<number>, share: number) => {
   return sorted[Math.min(sorted.length - 1, Math.floor(share * sorted.length))]!;
 };
 
-/** Runs one script on the real supervisor; needs TestClock. */
-export const runRoamSimulation = Effect.fn("RoamSimulation.run")(function* (
-  seed: number,
-  episodes = 55,
-  trace?: (line: string) => void,
-) {
+/** Runs one script on the real supervisor (needs TestClock and a scope). */
+export const runRoamSimulation = Effect.fn("RoamSimulation.run")(function* (seed: number, episodes = 55) {
   const sessions = new Map<number, SimSession>();
   const sim = { net: "wifi" as Iface | "offline", lastIface: "wifi" as Iface, streaming: false };
-  let healthyProbes = 0;
+  let answeredProbes = 0;
   let replacementsBesideHealthy = 0;
   let lastOpened = 0;
-  const kinds = new Map<number, "replacement" | "upgrade">();
-  let currentForDials: number | undefined;
-  const alive = (number: number | undefined) => {
+  /** The session carrying the connection (set as subscribers see it). */
+  let current: number | undefined;
+  const works = (number: number | undefined) => {
     const session = number === undefined ? undefined : sessions.get(number);
-    return session !== undefined && !session.dead;
+    return session !== undefined && !session.dead && !session.released;
   };
   const harness = yield* makeHarness({
     prepare: () => Effect.succeed(PEN_PREPARED),
@@ -218,11 +238,16 @@ export const runRoamSimulation = Effect.fn("RoamSimulation.run")(function* (
       lastOpened = number;
       sessions.set(number, {
         iface: sim.net === "offline" ? sim.lastIface : sim.net,
+        kind: "dial",
         dead: false,
         deadAt: 0,
+        released: false,
+        connected: false,
         frames: 0,
-        current: false,
       });
+    },
+    onSessionReleased: (number) => {
+      sessions.get(number)!.released = true;
     },
     // A dial: fails at once without a network, takes its path's connect time, and stalls on an interface that died.
     ready: (number) =>
@@ -231,24 +256,33 @@ export const runRoamSimulation = Effect.fn("RoamSimulation.run")(function* (
         if (sim.net === "offline") return Effect.fail(transient("No network."));
         return virtualDelay(DIAL_MS[session.iface]).pipe(
           Effect.andThen(Effect.suspend(() => (session.dead ? Effect.never : Effect.void))),
+          Effect.tap(() => Effect.sync(() => void (session.connected = true))),
         );
       }),
+    // A probe reply needs a working socket and a network both ways; a socket that dies meanwhile never answers.
     probe: (number) =>
       Effect.suspend(() => {
         const session = sessions.get(number)!;
         if (session.dead || sim.net === "offline") return Effect.never;
-        healthyProbes += 1;
-        return virtualDelay(RTT_MS[session.iface] + (sim.streaming ? STREAM_QUEUE_MS : 0));
+        return virtualDelay(RTT_MS[session.iface] + (sim.streaming ? STREAM_QUEUE_MS : 0)).pipe(
+          Effect.andThen(
+            Effect.suspend(() => {
+              if (session.dead || sim.net === "offline") return Effect.never;
+              answeredProbes += 1;
+              return Effect.void;
+            }),
+          ),
+        );
       }),
     inboundFramesFor: (number) => Effect.sync(() => sessions.get(number)!.frames),
     awaitingReplyFor: () => Effect.sync(() => sim.streaming),
     penPath: (number) => (sessions.get(number)?.iface === "wifi" ? "direct" : "relay"),
     replacement: () =>
       Effect.sync(() => {
-        kinds.set(lastOpened, "replacement");
-        if (alive(currentForDials)) replacementsBesideHealthy += 1;
+        sessions.get(lastOpened)!.kind = "replacement";
+        if (works(current)) replacementsBesideHealthy += 1;
       }),
-    upgrade: () => Effect.sync(() => void kinds.set(lastOpened, "upgrade")),
+    upgrade: () => Effect.sync(() => void (sessions.get(lastOpened)!.kind = "upgrade")),
   });
   const supervisor = yield* EnvironmentSupervisor.make(
     { target: PEN_TARGET, profile: Option.none(), enabled: true },
@@ -258,44 +292,32 @@ export const runRoamSimulation = Effect.fn("RoamSimulation.run")(function* (
   if ((yield* SubscriptionRef.get(supervisor.state)).phase !== "connected") {
     return yield* Effect.die(new Error("The simulated machine did not connect."));
   }
-
   const currentNumber = SubscriptionRef.get(supervisor.session).pipe(
     Effect.map((session) => (Option.isSome(session) ? harness.sessionNumber(session.value) : undefined)),
   );
-  let phase = (yield* SubscriptionRef.get(supervisor.state)).phase;
-  let lastSession = yield* currentNumber;
+  current = yield* currentNumber;
   /** Sessions that carried the connection at some point; every other socket opened was a wasted dial. */
-  const carried = new Set<number>();
-  if (lastSession !== undefined) {
-    sessions.get(lastSession)!.current = true;
-    carried.add(lastSession);
-  }
-  currentForDials = lastSession;
-  let droppedReadyEpochs = 0;
-  let healthyDrops = 0;
-  let handoverDrops = 0;
-  let sessionGaps = 0;
+  const carried = new Set<number>(current === undefined ? [] : [current]);
+  let phase = (yield* SubscriptionRef.get(supervisor.state)).phase;
   let sessionSwaps = 0;
   let upgradeSwaps = 0;
   let healthySwaps = 0;
-  let avoidableReconnects = 0;
-  /** The swap in progress: whether it is avoidable on its own and whether a drop already counted it. */
-  let swapAt: { readonly at: number; avoidable: boolean } | undefined;
+  let handoverTeardowns = 0;
+  let sessionGaps = 0;
+  let zeroDurationDrops = 0;
+  let visibleInterruptions = 0;
+  let visibleDegradedMs = 0;
   let falseConnectedMs = 0;
-  let notConnectedOnlineMs = 0;
   const recoveries: number[] = [];
-  let pendingDrop:
-    | { readonly at: number; readonly opened: number; readonly oldAlive: boolean; readonly online: boolean }
-    | undefined;
-  /** The current session's socket died: start (once a network is there) is when recovery is measured from. */
+  /** A status drop in progress: when it began and how many sockets were open then. */
+  let drop: { readonly at: number; onlineMs: number } | undefined;
+  /** A session gap in progress: when the session went to none, and from which session. */
+  let gap: { readonly at: number; readonly opened: number } | undefined;
+  /** The current session's socket died: recovery is measured from when a network is there again. */
   let pendingRecovery: { start: number | undefined } | undefined;
 
-  /** The last drop came back to connected at this instant without a dial (the state event ran first). */
-  let lastHandoverAt = -1;
-  const lastDropHandover = (now: number) => lastHandoverAt === now;
   const resolveRecovery = Effect.gen(function* () {
-    if (pendingRecovery === undefined || phase !== "connected") return;
-    if (!alive(yield* currentNumber)) return;
+    if (pendingRecovery === undefined || phase !== "connected" || !works(current)) return;
     const now = yield* Clock.currentTimeMillis;
     recoveries.push(now - (pendingRecovery.start ?? now));
     pendingRecovery = undefined;
@@ -305,24 +327,16 @@ export const runRoamSimulation = Effect.fn("RoamSimulation.run")(function* (
     Stream.runForEach((state) =>
       Effect.gen(function* () {
         const now = yield* Clock.currentTimeMillis;
-        const opened = yield* Ref.get(harness.sessionCount);
         if (phase === "connected" && state.phase !== "connected" && state.desired) {
-          droppedReadyEpochs += 1;
-          pendingDrop = { at: now, opened, oldAlive: alive(lastSession), online: sim.net !== "offline" };
+          drop = { at: now, onlineMs: 0 };
         }
-        if (state.phase === "connected" && pendingDrop !== undefined) {
-          const handover = pendingDrop.at === now && pendingDrop.opened === opened;
-          if (handover) {
-            handoverDrops += 1;
-            lastHandoverAt = now;
+        if (state.phase === "connected" && drop !== undefined) {
+          if (drop.at === now) zeroDurationDrops += 1;
+          else if (drop.onlineMs > 0) {
+            visibleInterruptions += 1;
+            visibleDegradedMs += drop.onlineMs;
           }
-          if (pendingDrop.oldAlive) healthyDrops += 1;
-          // A drop shown although the replacement was in hand: avoidable, once per swap.
-          if (handover && swapAt !== undefined && swapAt.at === now && !swapAt.avoidable) {
-            swapAt.avoidable = true;
-            avoidableReconnects += 1;
-          }
-          pendingDrop = undefined;
+          drop = undefined;
         }
         phase = state.phase;
         yield* resolveRecovery;
@@ -333,37 +347,36 @@ export const runRoamSimulation = Effect.fn("RoamSimulation.run")(function* (
   yield* SubscriptionRef.changes(supervisor.session).pipe(
     Stream.runForEach((session) =>
       Effect.gen(function* () {
+        const now = yield* Clock.currentTimeMillis;
         if (Option.isNone(session)) {
-          if (lastSession !== undefined && sessions.get(lastSession)?.current === true) sessionGaps += 1;
-          if (lastSession !== undefined) sessions.get(lastSession)!.current = false;
+          if (current !== undefined && gap === undefined) {
+            sessionGaps += 1;
+            gap = { at: now, opened: yield* Ref.get(harness.sessionCount) };
+          }
           return;
         }
         const number = harness.sessionNumber(session.value);
-        if (number === undefined || number === lastSession) return;
-        const previous = lastSession === undefined ? undefined : sessions.get(lastSession);
+        if (number === undefined || number === current) {
+          gap = undefined;
+          return;
+        }
+        const previous = current === undefined ? undefined : sessions.get(current);
         const next = sessions.get(number)!;
-        const better = previous?.iface === "cellular" && next.iface === "wifi";
         if (previous !== undefined) {
-          const now = yield* Clock.currentTimeMillis;
           sessionSwaps += 1;
+          const better = previous.iface === "cellular" && next.iface === "wifi";
           if (better) upgradeSwaps += 1;
-          const healthy = !previous.dead && !better;
-          if (healthy) {
-            healthySwaps += 1;
-            avoidableReconnects += 1;
-          }
-          // A drop counted before this swap (same instant, no dial) makes it avoidable too.
-          swapAt = { at: now, avoidable: healthy };
-          if (!healthy && pendingDrop === undefined && phase === "connected" && lastDropHandover(now)) {
-            swapAt.avoidable = true;
-            avoidableReconnects += 1;
+          // Did the old socket still work when it was given up? Its death or its release by this swap decides.
+          const healthy = !previous.dead && !better && previous.deadAt === 0;
+          if (healthy) healthySwaps += 1;
+          // A gap ending at the same instant on a socket that was already open: the replacement was in hand.
+          else if (gap !== undefined && gap.at === now && next.kind !== "dial" && gap.opened >= number) {
+            handoverTeardowns += 1;
           }
         }
-        if (previous !== undefined) previous.current = false;
-        next.current = true;
+        gap = undefined;
         carried.add(number);
-        lastSession = number;
-        currentForDials = number;
+        current = number;
         yield* resolveRecovery;
       }),
     ),
@@ -375,37 +388,31 @@ export const runRoamSimulation = Effect.fn("RoamSimulation.run")(function* (
       yield* virtualDelay(TICK_MS);
       const now = yield* Clock.currentTimeMillis;
       for (const [number, session] of sessions) {
-        if (!session.dead && sim.net !== "offline" && sim.streaming) session.frames += 1;
-        if (session.dead && session.deadAt > 0 && now - session.deadAt >= WATCHDOG_MS) {
-          session.deadAt = 0;
+        if (!session.dead && !session.released && sim.net !== "offline" && sim.streaming) session.frames += 1;
+        if (session.dead && !session.released && now - session.deadAt >= WATCHDOG_MS) {
+          session.released = true;
           yield* harness.closeSession(number, transient("Silence timeout."));
         }
       }
-      const current = yield* currentNumber;
-      if (phase === "connected" && current !== undefined && !alive(current)) falseConnectedMs += TICK_MS;
-      if (phase !== "connected" && sim.net !== "offline") notConnectedOnlineMs += TICK_MS;
+      if (phase === "connected" && !works(yield* currentNumber)) falseConnectedMs += TICK_MS;
+      if (drop !== undefined && sim.net !== "offline") drop.onlineMs += TICK_MS;
     }
   }).pipe(Effect.forkChild);
 
   const origin = yield* Clock.currentTimeMillis;
-  let events = 0;
+  const script = roamScript(seed, episodes);
   let clock = origin;
-  for (const step of roamScript(seed, episodes)) {
+  for (const step of script) {
     const at = origin + step.at;
     if (at > clock) {
       yield* TestClock.adjust(at - clock);
       clock = at;
     }
     const action = step.action;
-    if (trace !== undefined) {
-      const state = yield* SubscriptionRef.get(supervisor.state);
-      trace(`${clock} ${JSON.stringify(action)} phase=${state.phase} gen=${state.generation} session=${String(yield* currentNumber)} net=${sim.net} opened=${yield* Ref.get(harness.sessionCount)}`);
-    }
     switch (action._tag) {
       case "Kill": {
-        const current = yield* currentNumber;
         for (const [number, session] of sessions) {
-          if (session.iface !== action.iface || session.dead) continue;
+          if (session.iface !== action.iface || session.dead || session.released) continue;
           session.dead = true;
           session.deadAt = clock;
           if (number === current && pendingRecovery === undefined) {
@@ -415,21 +422,18 @@ export const runRoamSimulation = Effect.fn("RoamSimulation.run")(function* (
         break;
       }
       case "Net": {
-        const before = sim.net;
+        const wasOffline = sim.net === "offline";
         sim.net = action.to;
         if (action.to !== "offline") {
           sim.lastIface = action.to;
           if (pendingRecovery !== undefined && pendingRecovery.start === undefined) pendingRecovery.start = clock;
         }
-        const status = action.to === "offline" ? "offline" : "online";
-        if ((before === "offline") !== (action.to === "offline")) {
-          events += 1;
-          yield* harness.setNetworkStatus(status);
+        if (wasOffline !== (action.to === "offline")) {
+          yield* harness.setNetworkStatus(action.to === "offline" ? "offline" : "online");
         }
         break;
       }
       case "Wake":
-        events += 1;
         yield* harness.wake(action.reason);
         break;
       case "Stream":
@@ -444,29 +448,31 @@ export const runRoamSimulation = Effect.fn("RoamSimulation.run")(function* (
   const opened = yield* Ref.get(harness.sessionCount);
   return {
     seed,
-    events,
+    events: roamEventCount(script),
     dials: opened,
     fullDials: yield* Ref.get(harness.prepareCount),
     replacementDials: yield* Ref.get(harness.replacementCount),
     upgradeDials: yield* Ref.get(harness.upgradeCount),
     wastedDials: opened - carried.size,
+    wastedReplacements: [...sessions].filter(([number, s]) => s.kind === "replacement" && !carried.has(number)).length,
+    wastedUpgrades: [...sessions].filter(([number, s]) => s.kind === "upgrade" && !carried.has(number)).length,
+    interruptedUpgrades: [...sessions].filter(([, s]) => s.kind === "upgrade" && !s.connected).length,
     replacementsBesideHealthy,
-    wastedReplacements: [...kinds].filter(([number, kind]) => kind === "replacement" && !carried.has(number)).length,
-    wastedUpgrades: [...kinds].filter(([number, kind]) => kind === "upgrade" && !carried.has(number)).length,
-    healthyProbes,
-    droppedReadyEpochs,
-    handoverDrops,
-    healthyDrops,
-    sessionGaps,
+    answeredProbes,
     sessionSwaps,
     upgradeSwaps,
     healthySwaps,
-    avoidableReconnects,
+    handoverTeardowns,
+    avoidableReconnects: healthySwaps + handoverTeardowns,
+    sessionGaps,
+    zeroDurationDrops,
+    visibleInterruptions,
+    visibleDegradedMs,
     recoveryP50Ms: percentile(recoveries, 0.5),
     recoveryP95Ms: percentile(recoveries, 0.95),
     recoveryMaxMs: recoveries.length === 0 ? 0 : Math.max(...recoveries),
+    recoveries: recoveries.length,
     unrecovered: pendingRecovery === undefined ? 0 : 1,
     falseConnectedMs,
-    notConnectedOnlineMs,
   } satisfies RoamMetrics;
 });

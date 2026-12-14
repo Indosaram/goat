@@ -8,7 +8,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 import * as TestClock from "effect/testing/TestClock";
 
-import { RESUME_PROBE_GRACE_MS } from "./connectedLease.ts";
+import { RESUME_PROBE_GRACE_MS, RESUME_SILENT_CUTOVER_MS } from "./connectedLease.ts";
 import { Goat2PenConnectionTarget, type ConnectionAttemptError } from "./model.ts";
 import * as EnvironmentSupervisor from "./supervisor.ts";
 import {
@@ -62,7 +62,7 @@ const phase = (h: { supervisor: EnvironmentSupervisor.EnvironmentSupervisor["Ser
   SubscriptionRef.get(h.supervisor.state).pipe(Effect.map((state) => state.phase));
 
 describe("connected lease while the device is offline in the foreground", () => {
-  it.effect("a Pen lease whose socket stops answering leaves connected within 3 s and parks without dialing", () =>
+  it.effect("a Pen lease whose socket stops answering shows offline within 3 s, keeps its socket and dials nothing", () =>
     Effect.gen(function* () {
       const h = yield* connected({
         // Session 1 rides the network that went away: its in-band probe never answers.
@@ -72,17 +72,19 @@ describe("connected lease while the device is offline in the foreground", () => 
       yield* TestClock.adjust("2999 millis");
       expect(yield* phase(h)).toBe("connected");
       yield* TestClock.adjust("1 millis");
-      // Before W4-2 the lease stayed connected until the 90 s (Pen) or 300 s (rpc) silence timeout.
+      // Before W4-2 the lease stayed connected until the 90 s (Pen) or 300 s (rpc) silence timeout. The lease is parked:
+      // offline is shown at once, and its socket stays (a short drop often leaves it alive) until the network's return
+      // races it or its close ends the lease.
       expect(yield* phase(h)).toBe("offline");
-      expect(yield* openSessions(h)).toBe(0);
-      expect(Option.isNone(yield* SubscriptionRef.get(h.supervisor.session))).toBe(true);
+      expect(yield* openSessions(h)).toBe(1);
+      expect(Option.isSome(yield* SubscriptionRef.get(h.supervisor.session))).toBe(true);
       // While the device stays offline nothing is dialed.
       yield* TestClock.adjust("5 minutes");
       expect(yield* Ref.get(h.sessionCount)).toBe(1);
       expect(yield* phase(h)).toBe("offline");
-      // The network comes back: one dial, live again.
+      // The network comes back: the parked socket stays silent, so one dial after the wake cutover, live again.
       yield* h.setNetworkStatus("online");
-      yield* awaitState(h.supervisor.state, (state) => state.phase === "connected");
+      yield* TestClock.adjust(`${RESUME_SILENT_CUTOVER_MS} millis`);
       expect(yield* SubscriptionRef.get(h.supervisor.state)).toMatchObject({ phase: "connected", generation: 2 });
       expect(yield* Ref.get(h.sessionCount)).toBe(2);
       expect(yield* openSessions(h)).toBe(1);
@@ -150,18 +152,21 @@ describe("connected lease while the device is offline in the foreground", () => 
       expect(yield* openSessions(h)).toBe(2);
       yield* TestClock.adjust("150 millis");
       yield* h.setNetworkStatus("offline");
-      // The opening replacement closes at once; the silent old socket ends at the 3 s offline probe.
+      // The opening replacement closes at once; the silent old socket is parked offline at the 3 s offline probe.
       yield* TestClock.adjust("0 millis");
       expect(yield* openSessions(h)).toBe(1);
       yield* TestClock.adjust("3 seconds");
       expect(yield* phase(h)).toBe("offline");
-      expect(yield* openSessions(h)).toBe(0);
+      expect(yield* openSessions(h)).toBe(1);
       yield* TestClock.adjust("5 minutes");
       expect(yield* Ref.get(h.sessionCount)).toBe(2);
       expect(yield* Ref.get(h.replacementCount)).toBe(1);
       expect(yield* phase(h)).toBe("offline");
+      // Back online: the parked socket stays silent past the grace, so one replacement dials beside it and takes over.
       yield* h.setNetworkStatus("online");
-      yield* awaitState(h.supervisor.state, (state) => state.phase === "connected");
+      yield* TestClock.adjust(`${RESUME_PROBE_GRACE_MS} millis`);
+      yield* TestClock.adjust("2 seconds");
+      expect(yield* phase(h)).toBe("connected");
       expect(yield* Ref.get(h.sessionCount)).toBe(3);
       expect(yield* openSessions(h)).toBe(1);
     }).pipe(Effect.provide(TestClock.layer())),
@@ -186,10 +191,10 @@ describe("connected lease while the device is offline in the foreground", () => 
       yield* h.wake("application-active-long");
       yield* awaitState(supervisor.state, (state) => state.phase === "connected");
       expect(yield* Ref.get(h.sessionCount)).toBe(1);
-      // No offline signal reaches this lease, yet its silent socket ends at the 3 s check.
+      // No offline signal reaches this lease, yet its silent socket is shown offline at the 3 s check (parked).
       yield* TestClock.adjust("3 seconds");
       expect(yield* phase(h)).toBe("offline");
-      expect(yield* openSessions(h)).toBe(0);
+      expect(yield* openSessions(h)).toBe(1);
       yield* TestClock.adjust("5 minutes");
       expect(yield* Ref.get(h.sessionCount)).toBe(1);
     }).pipe(Effect.provide(TestClock.layer())),
@@ -350,13 +355,13 @@ describe("rapid foreground, background and network flaps", () => {
         yield* TestClock.adjust("1 minute");
         expect(yield* phase(h), `cycle ${cycle} online`).toBe("connected");
         expect(yield* openSessions(h), `cycle ${cycle} online`).toBe(1);
-        // The network goes away in the foreground: the lease ends within 3 s and nothing dials while offline.
+        // The network goes away in the foreground: offline within 3 s, at most the parked socket kept, nothing dials.
         probePlan = Effect.never;
         replacementPlan = Effect.never;
         yield* h.setNetworkStatus("offline");
         yield* TestClock.adjust("3 seconds");
         expect(yield* phase(h), `cycle ${cycle} offline`).toBe("offline");
-        expect(yield* openSessions(h), `cycle ${cycle} offline`).toBe(0);
+        expect(yield* openSessions(h), `cycle ${cycle} offline`).toBeLessThanOrEqual(1);
         const dials = yield* Ref.get(h.sessionCount);
         yield* TestClock.adjust("2 minutes");
         expect(yield* Ref.get(h.sessionCount), `cycle ${cycle} parked`).toBe(dials);

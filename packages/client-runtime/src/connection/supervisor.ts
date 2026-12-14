@@ -411,6 +411,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   );
   /** Set by an attempt whose lease ended for a held replacement: that attempt leaves its session published. */
   const handingOver = yield* Ref.make(false);
+  /** The connected state a parked lease (shown offline, socket kept) returns to when its socket answers again. */
+  let parkedState: SupervisorConnectionState | undefined;
+  const probeAnswerTimes = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
   const clearLeaseUnlessHandingOver = Ref.getAndSet(handingOver, false).pipe(
     Effect.flatMap((handing) => (handing ? Effect.void : clearLease)),
   );
@@ -872,6 +875,31 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       return Option.isSome(yield* SubscriptionRef.get(session));
     }),
     adoptReplacement,
+    probeAnswerTimes,
+    // A parked lease shows offline (truthfully) and keeps its socket; the generation guard keeps a late call from a
+    // lease that already ended from touching its successor's state.
+    parkOffline: (lease) =>
+      Effect.gen(function* () {
+        const current = yield* SubscriptionRef.get(state);
+        if (current.phase !== "connected" || current.generation !== lease.generation) return;
+        parkedState = current;
+        yield* setState(offlineState(yield* Ref.get(intent), lease.generation, current.attempt, null));
+      }),
+    resumeParked: (lease) =>
+      Effect.gen(function* () {
+        const parkedAt = parkedState;
+        parkedState = undefined;
+        const current = yield* SubscriptionRef.get(state);
+        if (
+          parkedAt === undefined ||
+          parkedAt.generation !== lease.generation ||
+          current.phase !== "offline" ||
+          current.generation !== lease.generation ||
+          !(yield* Ref.get(intent)).desired
+        )
+          return;
+        yield* setState({ ...parkedAt, network: (yield* Ref.get(intent)).network });
+      }),
   });
 
   const runAttempt = Effect.fnUntraced(function* (
