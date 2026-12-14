@@ -262,6 +262,82 @@ enum FeedInteractionTests {
       check(feed.collectionView.numberOfItems(inSection: 0) == 0 && feed.collectionView.contentSize.height == 0,
             "reset to empty clears contentSize cleanly")
     }
+
+    // 11. Interior height change invalidates previously visited tail items beyond maxVisible+16 (Phase-C P0 #1).
+    do {
+      let feed = makeFeed(height: 400)
+      var rows: [String] = []
+      for i in 0..<60 {
+        if i == 5 {
+          rows.append(#"{"id":"mid5","kind":"reasoning","label":"Reasoning 5","collapsed":true,"text":{"base":0,"value":"Para 1\n\nPara 2\n\nPara 3\n\nPara 4\n\nPara 5\n\nPara 6"}}"#)
+        } else {
+          rows.append(#"{"id":"mid\#(i)","kind":"assistant","text":{"base":0,"value":"Row \#(i) body text."}}"#)
+        }
+      }
+      feed.apply(batch(0, 1, #"{"op":"resetWindow","rows":[\#(rows.joined(separator: ","))]}"#))
+      feed.collectionView.layoutIfNeeded()
+      // Visit mid5 first so rows around mid5 settle their true measured heights, then visit mid59 to cache tail attributes.
+      _ = feed.scrollToRow("mid5", position: "top", animated: false)
+      feed.collectionView.layoutIfNeeded()
+      feed.scrollToBottom(animated: false)
+      feed.collectionView.layoutIfNeeded()
+      let tailBeforeY = visibleCell(feed, "mid59")?.frame.minY ?? 0
+      _ = feed.scrollToRow("mid5", position: "top", animated: false)
+      feed.collectionView.layoutIfNeeded()
+      if let row5 = feed.model.row(id: "mid5") {
+        feed.toggle(row: row5, collapsed: false)
+        feed.collectionView.layoutIfNeeded()
+      }
+      feed.scrollToBottom(animated: false)
+      feed.collectionView.layoutIfNeeded()
+      let c58 = visibleCell(feed, "mid58")?.frame ?? .zero
+      let c59 = visibleCell(feed, "mid59")?.frame ?? .zero
+      check(c59.minY > tailBeforeY + 40, "expanding interior row shifts far tail minY: \(tailBeforeY) -> \(c59.minY)")
+      check(c59.minY >= c58.maxY - 0.5, "no overlap at far tail after interior expand: \(c58.maxY) vs \(c59.minY)")
+      check(atBottom(feed), "still lands cleanly at bottom after interior expand")
+    }
+
+    // 12. Mixed structural insert + appendText targeting off-screen row mounting in same batch must NOT double-append (Phase-C P0 #2).
+    do {
+      let feed = makeFeed(height: 300)
+      var rows: [String] = []
+      for i in 0..<30 {
+        rows.append(#"{"id":"mix\#(i)","kind":"assistant","text":{"base":0,"value":"Old \#(i)"}}"#)
+      }
+      feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[\#(rows.joined(separator: ","))]}"#))
+      feed.collectionView.layoutIfNeeded()
+      // Remove rows 1..29 so mix0 (which was off-screen and had no markdownCache yet) becomes visible in the SAME batch that appends to mix0!
+      let removeIds = (1..<30).map { "\"mix\($0)\"" }.joined(separator: ",")
+      let offset = "Old 0".utf16.count
+      feed.apply(batch(1, 2, #"{"op":"remove","ids":[\#(removeIds)]},{"op":"appendText","id":"mix0","lane":"text","offset":\#(offset),"text":" + once","base":0}"#))
+      feed.collectionView.layoutIfNeeded()
+      let cell0 = visibleCell(feed, "mix0") as? FeedAssistantCell
+      let renderedText = cell0?.body.rendered.compactMap { block -> String? in
+        if case .paragraph(let runs) = block { return runs.map(\.text).joined() }
+        return nil
+      }.joined() ?? ""
+      check(renderedText == "Old 0 + once", "mixed structural+appendText must not double-append: got \(renderedText)")
+    }
+
+    // 13. Small initial tail append (<= 32 rows) clears snapToBottomOnNextPrepare so unpinned reader is never yanked later (Phase-C P1).
+    do {
+      let feed = makeFeed(height: 300)
+      var rows: [String] = []
+      for i in 0..<24 {
+        rows.append(#"{"id":"sm\#(i)","kind":"assistant","text":{"base":0,"value":"Small initial row \#(i) with extra words to scroll."}}"#)
+      }
+      feed.apply(batch(0, 1, #"{"op":"insert","afterId":null,"rows":[\#(rows.joined(separator: ","))]}"#))
+      feed.collectionView.layoutIfNeeded()
+      check(atBottom(feed), "small initial insert pins to bottom")
+      _ = feed.scrollToRow("sm0", position: "top", animated: false)
+      feed.collectionView.layoutIfNeeded()
+      check(!feed.anchor.pinned, "unpinned at sm0")
+      // Trigger rebuildAll via removing a tail row; reader must remain at sm0, NOT yank to bottom!
+      feed.apply(batch(1, 2, #"{"op":"remove","ids":["sm23"]}"#))
+      feed.collectionView.layoutIfNeeded()
+      check(!atBottom(feed) && visibleCell(feed, "sm0") != nil,
+            "unpinned reader stays at sm0 after rebuildAll following small initial append")
+    }
   }
 }
 #endif

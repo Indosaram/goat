@@ -106,6 +106,7 @@ final class FeedCollectionViewLayout: UICollectionViewLayout {
       totalHeight = 0
       needsFullRebuild = false
       pendingTailAppendCount = 0
+      snapToBottomOnNextPrepare = false
       return
     }
 
@@ -123,11 +124,13 @@ final class FeedCollectionViewLayout: UICollectionViewLayout {
     if !needsFullRebuild {
       if count == itemCount {
         pendingTailAppendCount = 0
+        performInitialPinnedSnapIfNeeded(in: cv, count: count)
         return
       }
       if pendingTailAppendCount > 0 && count == itemCount + pendingTailAppendCount {
         appendTailItems(newCount: count)
         pendingTailAppendCount = 0
+        performInitialPinnedSnapIfNeeded(in: cv, count: count)
         return
       }
     }
@@ -135,15 +138,17 @@ final class FeedCollectionViewLayout: UICollectionViewLayout {
     rebuildAll(count: count)
     needsFullRebuild = false
     pendingTailAppendCount = 0
-    if snapToBottomOnNextPrepare {
-      snapToBottomOnNextPrepare = false
-      if cv.bounds.height > 0 && count > 0 {
-        let viewport = cv.bounds.height - cv.contentInset.top - cv.contentInset.bottom
-        let targetY = max(0, totalHeight - viewport) - cv.contentInset.top
-        if abs(cv.contentOffset.y - targetY) > 0.5 {
-          onInitialPinnedSnap?(targetY)
-        }
-      }
+    performInitialPinnedSnapIfNeeded(in: cv, count: count)
+  }
+
+  private func performInitialPinnedSnapIfNeeded(in cv: UICollectionView, count: Int) {
+    guard snapToBottomOnNextPrepare else { return }
+    snapToBottomOnNextPrepare = false
+    guard cv.bounds.height > 0, count > 0 else { return }
+    let viewport = cv.bounds.height - cv.contentInset.top - cv.contentInset.bottom
+    let targetY = max(0, totalHeight - viewport) - cv.contentInset.top
+    if abs(cv.contentOffset.y - targetY) > 0.5 {
+      onInitialPinnedSnap?(targetY)
     }
   }
 
@@ -219,24 +224,17 @@ final class FeedCollectionViewLayout: UICollectionViewLayout {
   }
 
   /// Computes the index paths whose layout attributes must refresh when item `start` changes height:
-  /// always includes `start`, plus any visible/prefetched items below `start`. For the tail item (`start == itemCount - 1`),
-  /// this is strictly `[IndexPath(item: start, section: 0)]` in O(1).
+  /// - For the streaming tail (`start == itemCount - 1`): strictly `[IndexPath(item: start, section: 0)]` in O(1).
+  /// - For interior height changes (`start < itemCount - 1`): all items `start..<itemCount` so UIKit's
+  ///   internal attribute cache never serves stale pre-delta `origin.y` frames for previously visited items below.
   func affectedIndexPaths(from start: Int) -> [IndexPath] {
     guard start >= 0, start < itemCount else { return [] }
     if start == itemCount - 1 {
       return [IndexPath(item: start, section: 0)]
     }
-    var maxItem = start
-    if let cv = collectionView {
-      for path in cv.indexPathsForVisibleItems where path.section == 0 && path.item > maxItem {
-        maxItem = path.item
-      }
-      // Include a small prefetch window below visible items so off-screen prepared cells never keep stale Y origins.
-      maxItem = min(itemCount - 1, max(maxItem + 16, start))
-    }
     var paths: [IndexPath] = []
-    paths.reserveCapacity(maxItem - start + 1)
-    for item in start...maxItem {
+    paths.reserveCapacity(itemCount - start)
+    for item in start..<itemCount {
       paths.append(IndexPath(item: item, section: 0))
     }
     return paths

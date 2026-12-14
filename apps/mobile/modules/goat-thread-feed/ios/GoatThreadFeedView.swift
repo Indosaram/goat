@@ -84,7 +84,7 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
       self?.dataSource.itemIdentifier(for: IndexPath(item: item, section: 0))
     }
     feedLayout.onInitialPinnedSnap = { [weak self] targetY in
-      guard let self else { return }
+      guard let self, self.anchor.pinned else { return }
       self.programmaticScroll = true
       self.collectionView.contentOffset.y = targetY
       self.programmaticScroll = false
@@ -375,6 +375,12 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
     let commands = delta.commands
     let applySnapshot = commands.reset || commands.structural || !diff.updated.isEmpty
 
+    // Advance already-initialized markdown caches BEFORE `dataSource.apply` so a row mounting
+    // during a mixed structural + appendText batch never initializes from committed text and then double-appends.
+    if !delta.textDeltas.isEmpty {
+      advanceMarkdownCaches(from: delta.textDeltas)
+    }
+
     if applySnapshot {
       var appliedSnapshot: NSDiffableDataSourceSnapshot<Int, ExactRowID>
       if commands.reset {
@@ -461,31 +467,23 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
 
     var textInvalidatedLayout = false
     if !commands.textUpdates.isEmpty {
-      textInvalidatedLayout = updateTextInPlace(commands.textUpdates, deltas: delta.textDeltas)
+      textInvalidatedLayout = updateTextInPlace(commands.textUpdates)
     }
 
     let layoutChanged = applySnapshot || textInvalidatedLayout
+    var didFollowTail = false
     if commands.changesContentSize && anchor.pinned {
       if layoutChanged || !isWithinBottomTolerance() {
         followTailIfPinned()
+        didFollowTail = true
       }
     }
-    if layoutChanged || !commands.changesContentSize {
+    if layoutChanged || didFollowTail || !commands.changesContentSize {
       emitVisibleRange()
     }
   }
 
-  private func isWithinBottomTolerance() -> Bool {
-    guard collectionView.bounds.height > 0 else { return true }
-    let targetY = CGFloat(max(0, Double(collectionView.contentSize.height) - viewportHeight)) - insetTop
-    return abs(collectionView.contentOffset.y - targetY) <= 0.5
-  }
-
-  /// Streaming: updates markdown cache incrementally from `deltas`, refreshes visible cells in place,
-  /// skips `collectionViewLayout` invalidation when height is unchanged or the row is off-screen.
-  /// Returns `true` iff collection view layout was invalidated.
-  private func updateTextInPlace(_ updates: [FeedTextLaneUpdate], deltas: [FeedTextLaneDelta]) -> Bool {
-    // Advance incremental markdown caches directly from `deltas` so `FeedModel`'s full String is never scanned or retained.
+  private func advanceMarkdownCaches(from deltas: [FeedTextLaneDelta]) {
     for laneDelta in deltas {
       switch laneDelta {
       case let .append(id, lane, _, text, _):
@@ -506,6 +504,17 @@ final class GoatThreadFeedView: ExpoView, UICollectionViewDelegate, FeedCellHost
         }
       }
     }
+  }
+
+  private func isWithinBottomTolerance() -> Bool {
+    guard collectionView.bounds.height > 0 else { return true }
+    let targetY = CGFloat(max(0, Double(collectionView.contentSize.height) - viewportHeight)) - insetTop
+    return abs(collectionView.contentOffset.y - targetY) <= 0.5
+  }
+
+  /// Streaming: refreshes visible cells in place, skipping `collectionViewLayout` invalidation
+  /// when height is unchanged or the row is off-screen. Returns `true` iff collection view layout was invalidated.
+  private func updateTextInPlace(_ updates: [FeedTextLaneUpdate]) -> Bool {
 
     let itemWidth = feedLayout.currentItemWidth
     var invalidationStart: Int?

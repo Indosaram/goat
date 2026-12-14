@@ -437,7 +437,7 @@ final class FeedCodeBlockView: UIView {
     if let fast = matches ?? nil {
       ok = fast
     } else {
-      ok = newCode.hasPrefix(code)
+      ok = newCode.utf8.starts(with: code.utf8)
     }
     guard ok else { return nil }
     let cut = newCode.utf8.index(newCode.utf8.startIndex, offsetBy: oldLen)
@@ -475,17 +475,25 @@ final class FeedCodeBlockView: UIView {
       self.code = code
       self.codeUtf8Count = code.utf8.count
       var addedLines = 0
-      var segStart = suffix.startIndex
-      for idx in suffix.indices where suffix[idx] == "\n" {
-        let piece = suffix[segStart..<idx]
-        currentLineText.append(contentsOf: piece)
-        maxLineWidth = max(maxLineWidth, measureLineWidth(currentLineText))
-        currentLineText.removeAll(keepingCapacity: true)
-        addedLines += 1
-        segStart = suffix.index(after: idx)
+      let utf8 = suffix.utf8
+      var segStart = utf8.startIndex
+      var idx = segStart
+      while idx < utf8.endIndex {
+        if utf8[idx] == 0x0A {
+          if segStart < idx {
+            currentLineText.append(contentsOf: suffix[segStart..<idx])
+          }
+          maxLineWidth = max(maxLineWidth, measureLineWidth(currentLineText))
+          currentLineText.removeAll(keepingCapacity: true)
+          addedLines += 1
+          segStart = utf8.index(after: idx)
+          idx = segStart
+        } else {
+          idx = utf8.index(after: idx)
+        }
       }
-      if segStart < suffix.endIndex {
-        currentLineText.append(contentsOf: suffix[segStart...])
+      if segStart < utf8.endIndex {
+        currentLineText.append(contentsOf: suffix[segStart..<utf8.endIndex])
         maxLineWidth = max(maxLineWidth, measureLineWidth(currentLineText))
       }
       if addedLines > 0 {
@@ -505,17 +513,24 @@ final class FeedCodeBlockView: UIView {
     let lines = Self.lineCount(of: code)
     bodyHeight = CGFloat(max(1, lines)) * theme.code.line
 
-    // Measure widest line accurately (handles ASCII, CJK, and emoji without horizontal clipping).
+    // Measure widest line accurately on UTF-8 LF boundaries (handles ASCII, CJK, emoji, and CRLF without clipping).
     maxLineWidth = 0
     currentLineText.removeAll(keepingCapacity: true)
     if !code.isEmpty {
-      var segStart = code.startIndex
-      for idx in code.indices where code[idx] == "\n" {
-        let line = String(code[segStart..<idx])
-        maxLineWidth = max(maxLineWidth, measureLineWidth(line))
-        segStart = code.index(after: idx)
+      let utf8 = code.utf8
+      var segStart = utf8.startIndex
+      var idx = segStart
+      while idx < utf8.endIndex {
+        if utf8[idx] == 0x0A {
+          let line = String(code[segStart..<idx])
+          maxLineWidth = max(maxLineWidth, measureLineWidth(line))
+          segStart = utf8.index(after: idx)
+          idx = segStart
+        } else {
+          idx = utf8.index(after: idx)
+        }
       }
-      let lastLine = String(code[segStart...])
+      let lastLine = String(code[segStart..<utf8.endIndex])
       currentLineText = lastLine
       maxLineWidth = max(maxLineWidth, measureLineWidth(lastLine))
     }
