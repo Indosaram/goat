@@ -83,6 +83,36 @@ afterEach(() => {
 });
 
 describe("mapGoatBotNativeRows", () => {
+  it.each([
+    ["| a | b |\n| - | - |\n| 1 | 2 |", "table"],
+    ["```live-html\n<p>hi</p>\n```", "live-visual"],
+    ["![example](https://example.com/a.png)", "markdown-media"],
+  ])("rechecks a live reply that grows into %s", (rich, reason) => {
+    const project = createNativeChatMapper();
+    const stable = input([user("u", "Hello"), bot("b", "")], { streaming: new Set(["b"]) });
+    const frame = (text: string) => project({ ...stable, liveText: new Map([["b", text]]) });
+    const first = frame("Hi");
+    const next = frame("Hi there");
+    expect(next.rows[0]).toBe(first.rows[0]);
+    expect(next.rows.at(-1)?.text?.value).toBe("Hi there");
+    expect(first.rows.at(-1)?.text?.value).toBe("Hi");
+    expect(frame("Hi there\n\n" + rich).fallback).toBe(reason);
+  });
+
+  it("keeps attachments, docked rows and event actions current during streaming", () => {
+    for (const earlier of [
+      user("doc", "read", { attachments: [{ id: "f", type: "file", name: "notes.pdf" }] }),
+      user("failed", "retry", { delivery: { state: "failed" } }),
+      event("e", "Paused Daily brief", { subject: routine }),
+    ]) {
+      const project = createNativeChatMapper();
+      const stable = input([earlier, bot("b", "")], { streaming: new Set(["b"]) });
+      project({ ...stable, liveText: new Map([["b", "draft"]]) });
+      const frame = { ...stable, liveText: new Map([["b", "updated"]]), opensEvent: () => false };
+      expect(project(frame)).toEqual({ ...mapGoatBotNativeRows(frame), fallback: null });
+    }
+  });
+
   it("rechecks every affected row when a source changes or live text stops", () => {
     const project = createNativeChatMapper();
     const items = [bot("a", "first"), bot("b", "second")];
