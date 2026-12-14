@@ -11,6 +11,7 @@ import {
   dispatchGoatBotNativeEvent,
   goatBotFeedOps,
   GoatBotFeedBatcher,
+  createNativeChatMapper,
   goatBotNativeAnswerId,
   goatBotNativeFeedFallback,
   goatBotNativeFeedTheme,
@@ -82,6 +83,32 @@ afterEach(() => {
 });
 
 describe("mapGoatBotNativeRows", () => {
+  it("rechecks every affected row when a source changes or live text stops", () => {
+    const project = createNativeChatMapper();
+    const items = [bot("a", "first"), bot("b", "second")];
+    const stable = input(items, { streaming: new Set(["b"]) });
+    for (const liveText of [
+      new Map([["b", "draft"]]),
+      new Map([["b", "draft 2"]]),
+      new Map([["a", "first edit"], ["b", "draft 3"]]),
+      new Map([["b", "draft 4"]]),
+      new Map<string, string>(),
+    ]) {
+      const frame = { ...stable, liveText };
+      expect(project(frame)).toEqual({ ...mapGoatBotNativeRows(frame), fallback: null });
+    }
+  });
+
+  it("uses source ids for live overrides even when two different render keys share an id", () => {
+    const project = createNativeChatMapper();
+    const items = [bot("shared", "", { renderKey: "r:0" }), bot("shared", "", { renderKey: "r:1" })];
+    const stable = input(items, { streaming: new Set(["shared"]) });
+    for (const text of ["start", "updated"]) {
+      const mapped = project({ ...stable, liveText: new Map([["shared", text]]) });
+      expect(mapped.rows.map((row) => row.text?.value)).toEqual([text, text]);
+    }
+  });
+
   it("maps every GOAT Bot row kind to its native row", () => {
     const items: GoatBotChatItem[] = [
       { kind: "day", id: "day-1", at },

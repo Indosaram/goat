@@ -105,7 +105,7 @@ export function goatBotNativeFeedFallback(
 
 // Timeline projection can replace even unchanged row objects. Retain only
 // the current window of exact reply strings, including the live override.
-export function createBotEligibilityCheck() {
+function createBotEligibilityCheck() {
   let previous = new Map<string, GoatBotNativeFallback | null>();
   return (items: ReadonlyArray<GoatBotChatItem>, liveText: ReadonlyMap<string, string>) => {
     const next = new Map<string, GoatBotNativeFallback | null>();
@@ -399,6 +399,45 @@ export function mapGoatBotNativeRows(input: GoatBotNativeMapInput, cache?: GoatB
 }
 
 const checked = (mapped: MappedItem): CheckedItem => ({ ...mapped, valid: goatBotNativeRowsValid(mapped.rows) });
+
+/** Keep one verified, immutable chat window while its last reply streams.
+ * Event actions, multiple sources and structural changes use the full mapper. */
+export function createNativeChatMapper() {
+  const cache: GoatBotNativeRowCache = new WeakMap();
+  const check = createBotEligibilityCheck();
+  let held: (Pick<GoatBotNativeMapInput, "items" | "streaming" | "captions"> & {
+    readonly mapped: GoatBotNativeMapped;
+  }) | undefined;
+
+  return (input: GoatBotNativeMapInput) => {
+    const { items, streaming, captions, liveText } = input;
+    const last = items.at(-1);
+    const single = last?.kind === "bot" && last.answer === undefined && last.options.length === 0 &&
+      streaming.size === 1 && streaming.has(last.id) && liveText.size === 1 && liveText.has(last.id);
+    if (single && held && held.items === items && held.streaming === streaming && held.captions === captions) {
+      const mapped = held.mapped;
+      const tail = mapItem(last, itemInputs(last, input), input).rows[0];
+      if (tail && tail.id === mapped.rows.at(-1)?.id && validateRow(tail) !== null) {
+        const rows = mapped.rows.slice();
+        rows[rows.length - 1] = tail;
+        return { ...mapped, rows, fallback: replyFallback(liveText.get(last.id)!) };
+      }
+    }
+
+    const mapped = mapGoatBotNativeRows(input, cache);
+    const fallback = check(items, liveText);
+    // The live map uses source ids. Distinct native keys can share a source,
+    // in which case the same token must update more than one row.
+    const reusable = single && mapped.valid && fallback === null && items.every((item, i) => {
+      if (i !== items.length - 1 && item.id === last.id) return false;
+      if (item.kind === "day") return true;
+      if (item.kind === "user") return !item.attachments?.length && !goatBotNativeDocked(item);
+      return item.kind === "bot" && !goatBotNativeDocked(item);
+    });
+    held = reusable ? { items, streaming, captions, mapped } : undefined;
+    return { ...mapped, fallback };
+  };
+}
 
 /** True when every row passes the native schema (the reference reducer's validateRow, which Swift and Kotlin share). */
 export function goatBotNativeRowsValid(rows: ReadonlyArray<FeedRow>): boolean {
