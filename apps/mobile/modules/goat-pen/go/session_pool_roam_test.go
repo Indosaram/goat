@@ -57,11 +57,11 @@ func TestTunnelPoolEvictedHandshake(t *testing.T) {
 	h := newFakeTunnelHost(t, echoPathHandler)
 	p := useRetainingTestPool(t, h, time.Minute, time.Minute)
 	var first atomic.Bool
-	p.dialFn = func(id *mobile.Identity, node *mobile.Node, service string, timeout int) (penStream, error) {
+	p.dialFn = func(attempt *mobile.DialAttempt, id *mobile.Identity, node *mobile.Node, service string, timeout int) (penStream, error) {
 		if !first.Swap(true) {
-			return defaultTunnelDial(id, node, service, 3000)
+			return defaultTunnelDial(attempt, id, node, service, 3000)
 		}
-		return h.dial(id, node, service, timeout)
+		return h.dial(attempt, id, node, service, timeout)
 	}
 	op := NewOp()
 	defer op.Cancel()
@@ -157,7 +157,7 @@ func TestTunnelPoolEvictionErrors(t *testing.T) {
 				h := newFakeTunnelHost(t, echoPathHandler)
 				p := useRetainingTestPool(t, h, time.Minute, time.Minute)
 				offline := fakeCloseErr{4404, "replacement offline"}
-				p.dialFn = func(_ *mobile.Identity, _ *mobile.Node, _ string, _ int) (penStream, error) {
+				p.dialFn = func(_ *mobile.DialAttempt, _ *mobile.Identity, _ *mobile.Node, _ string, _ int) (penStream, error) {
 					if p.dials.Load() > 1 {
 						return nil, offline
 					}
@@ -184,7 +184,7 @@ func TestTunnelPoolRepeatedSwitches(t *testing.T) {
 	h := newFakeTunnelHost(t, echoPathHandler)
 	p := useRetainingTestPool(t, h, time.Minute, time.Minute)
 	var active atomic.Int32
-	p.dialFn = func(id *mobile.Identity, node *mobile.Node, service string, timeout int) (penStream, error) {
+	p.dialFn = func(attempt *mobile.DialAttempt, id *mobile.Identity, node *mobile.Node, service string, timeout int) (penStream, error) {
 		if active.Add(1) != 1 {
 			t.Error("overlapping setup")
 		}
@@ -194,7 +194,7 @@ func TestTunnelPoolRepeatedSwitches(t *testing.T) {
 			EvictTunnelSessions()
 			return nil, context.Canceled
 		}
-		return h.dial(id, node, service, timeout)
+		return h.dial(attempt, id, node, service, timeout)
 	}
 	_, body, err := fetchText(t, id, node, "/switch")
 	if err != nil || body != "body of /switch" || p.dials.Load() != 3 {
@@ -205,5 +205,32 @@ func TestTunnelPoolRepeatedSwitches(t *testing.T) {
 	}
 	if p.dials.Load() != 3 {
 		t.Fatal("eviction without demand started setup")
+	}
+}
+
+// The opener may see stop before acquire has removed its waiter. It must
+// not launch a replacement for that waiter, even after several evictions.
+func TestTunnelPoolEvictedWithoutDemand(t *testing.T) {
+	id, node := testPeers(t)
+	h := newFakeTunnelHost(t, echoPathHandler)
+	p := useRetainingTestPool(t, h, time.Minute, time.Minute)
+	op := NewOp()
+	p.dialFn = func(_ *mobile.DialAttempt, _ *mobile.Identity, _ *mobile.Node, _ string, _ int) (penStream, error) {
+		op.Cancel()
+		EvictTunnelSessions()
+		EvictTunnelSessions()
+		return nil, context.Canceled
+	}
+	_, err := op.FetchToSink(id, node, "goat2", http.MethodGet, "/old", "", filepath.Join(t.TempDir(), "old"), 0, 10000)
+	if err == nil || err.Error() != "cancelled" {
+		t.Fatalf("fetch: %v", err)
+	}
+	waitFor(t, "evicted setup to drain", func() bool {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		return len(p.nodes) == 0
+	})
+	if n := p.dials.Load(); n != 1 {
+		t.Fatalf("canceled fetch started %d dials, want only the original", n)
 	}
 }
