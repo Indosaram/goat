@@ -126,3 +126,24 @@ At `92160f9338`, the new mobile case stayed offline at generation one, and the d
 Observed at `5251f90023`. All 13 mobile roaming tests, 14 lease recovery tests and the broader 676-test client-runtime selection passed. Rerunning the four-seed simulation and 20-swap test produced the same counters as above. Both package typechecks, changed-file Oxlint, discipline and whitespace checks passed.
 
 The broader mobile selection at `5251f90023` passed 1,111 tests across 116 files with only the opt-in fleet benchmark skipped. Root ratchets and the web i18n check also passed. No CI or device evidence was generated.
+
+## Combined validation branch
+
+Grok approved the long-wake fix in round two at `5251f90023`. The standalone roaming branch stays at `3d2d2b732d2d1b20be607178299fc90c5c7df621`, which adds only the verification record to that code. For paired validation, `goat2_roam1214_combined` merges that tip and `goat2_speed1214_integration` at `b94c6df3df0fadf1dae616e5c79f262469f3e9af`. The two-parent merge `88ff6c80b5450a8b2eeaa133c4f611704b240261` matched the conflict-free tree predicted by Git. Keep this candidate separate from the two branches used for landing.
+
+Observed on the merge commit after the frozen offline dependency refresh. All 172 tests in the seven mobile files below passed, including both startup graphs, the route inventory, Bot editing, native feed adapters, thread parity and the 13 coupled roaming cases. The four runtime files passed 37 tests. The 20-swap run again delivered 40 messages with 21 opens and zero gaps or duplicates. The four seeds produced 171 dials, 23 session gaps, 16 avoidable reconnects after offline reports and 63 unused upgrades. These are the same counts as the standalone integration.
+
+```sh
+pnpm install --offline --ignore-scripts --frozen-lockfile --child-concurrency=2 --reporter=append-only
+pnpm --filter @goat/mobile exec vp test run --maxWorkers=2 src/startupModuleGraph.test.ts src/perf/routeInventory.test.ts src/connection/roaming.integration.test.ts src/features/goat-bot/GoatBotScreen.typeWhileLoading.test.tsx src/features/goat-bot/GoatBotNativeFeed.test.tsx src/features/threads/ThreadFeedNativeAdapter.test.tsx src/features/threads/ThreadDetailScreen.parity.test.tsx
+pnpm --filter @goat2/client-runtime exec vp test run --maxWorkers=1 --silent=false src/connection/roamLease.test.ts src/connection/roamSimulation.test.ts src/goat2/resumeRaceE2e.test.ts src/connection/leaseRecovery.test.ts
+```
+
+The final qualification commands below target the committed candidate after this record. The mobile selection includes the changed speed tests, deferred routes and workspace navigation alongside the connection and chat selections. The runtime command selects the full package. Lifecycle scripts stay disabled to keep native builds out of this run.
+
+```sh
+pnpm --filter @goat/mobile exec vp test run --maxWorkers=2 src/connection src/startupModuleGraph.test.ts src/features/home/splash-screen-coordinator.test.tsx src/lib/startupMetrics.test.ts GoatBotScreen. GoatBotRouteScreen. useMobileBotRoster. useMobileGoatBotSession. MobileBotChatSwitcher.test mobileGoatBotEnsure.test ThreadRouteScreen.resolved-creation ThreadDetailScreen. thread-route-hydration threadOutbox thread-outbox. remote-environment-projections.test use-thread-composer-state. useOfflineSnapshotAge.idle PendingMessageWaitReason thread-route-fallback.test useKeptPerComputer mobileGoatBotEnvironment useMobileGoatBotHomeMode GoatBotComposer.test ThreadScreenHost.test src/deferred-startup-coordinators.test.tsx src/features/layout src/features/settings/SettingsConnectorsRouteScreen.test.ts src/features/workspace/deferred-workspace-parts.test.ts src/features/goat-bot/GoatBotNativeFeed.test.tsx src/features/goat-bot/goatBotNativeRowMapper.test.ts src/features/threads/ThreadFeedNativeAdapter.test.tsx src/features/threads/messageTimestamp.clock.test.ts threadFeedNative threadFeedPresentation ThreadFeed.streaming-memo src/lib/threadActivity.test.ts src/perf/routeInventory.test.ts
+pnpm --filter @goat2/client-runtime exec vp test run --maxWorkers=2 --silent=false
+```
+
+NOT RUN: Native app builds, simulator, emulator, device, battery measurement, CI, PR and release on this validation branch.
