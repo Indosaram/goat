@@ -45,14 +45,14 @@ Two separate baseline measurements were recorded during this lane and must not b
 
 ### Independent Audits & Reviews (Neon + Neon)
 
-1. **Phase A Independent Design Audit:** `taskId: thr_04da507a99d2fcfc2ace14066387a3e5` (`antigravity` / Gemini 4 Neon, `thought_level: high`, `role: review`) -> `BLOCK` with 4 P1 constraints + 3 P2 recommendations, all incorporated before coding:
+1. **Phase A Independent Design Audit:** -> `BLOCK` with 4 P1 constraints + 3 P2 recommendations, all incorporated before coding:
    - **P1-1 (`messageTimestamp.ts`):** Decoupled `nowMs` day formatting from `ZONE_RECHECK_MS` via `nowDayParts(f, nowMs)` keyed by `(timeZone, Math.floor(nowMs / 1_000))` using `Intl` only (preserving Hermes `react/react-native#59131` safety and exact midnight/DST/explicit-`nowMs` rollovers); explicit `nowMs` bypasses cache without clearing; cap raised to `16_384` (P2-6).
    - **P1-2 (`planRowBatch` fast paths):** Enforced ID-match and slice-disjointness checks **before** `if (old === row) continue;` in Fast paths 2, 3, and 4; capped Fast path 4 at `MAX_FAST_SLICE = 128` with duplicate-free tail validation; kept `next.length === 0` on generic fallback; replaced `\u0000` join with an allocation-free two-pointer kept-ID equality scan.
    - **P1-3 (`useThreadFeedPresentation.ts` & React Compiler):** Destructured all 7 `props` fields before `useMemo` with complete dependency arrays (including `feedCache`), verified with `src/reactCompilerCoverage.test.ts` (2,026/2,026 passing, 0 bailouts, `deriveThreadFeedPresentation` cached = `[true]`).
    - **P1-4 (`mapThreadFeedRows` WeakMaps):** Keyed `nativeCheckpointDiffs` by `checkpoint` validating `id`, `path`, and `turnId`; keyed `nativeActivities` by `activity` validating `collapsed` and expanded `getFullDetail()` output without calling `getFullDetail()` while collapsed; keyed `nativeThinkingRows` by `entry` validating `label`.
    - **P2-5 (`sameFields`):** Direct JSON-equivalent comparator skipping `"text"` and `"output"` only at top level (preserving nested `PlanRow.items[i].text`), ignoring `undefined` object keys, matching `-0 === 0` and JSON-null normalization for non-finite numbers, keeping `withoutLanes(row)` on emitted `updateItem`.
    - **P2-7 (`ThreadFeedNativeAdapter.tsx` & `createNativeFeedSender`):** Gated memoized `nativeThreadFeedBlocker` on `earlyBlocker === null`; added `if (!mustReset && sent === held) return;` at the top of `pump()`.
-2. **Phase C Independent Code Review:** `taskId: thr_9587a76efc875bea50604b732764603b` (`antigravity` / Gemini 4 Neon, `thought_level: high`, `role: review`) on `ff6bd5aa1747` -> **`PASS`** (0 P0, 0 P1, 3 non-blocking P2 items):
+2. **Phase C Independent Code Review:** on `ff6bd5aa1747` -> **`PASS`** (0 P0, 0 P1, 3 non-blocking P2 items):
    - **P2-1 (`messageTimestamp.ts`):** Resolved in follow-up commit — parse `Date.parse(input)` before calling `nowDayParts(f, nowMs)` so invalid `input` + `NaN` `nowMs` returns `""` cleanly without throwing `RangeError` (regression added to `messageTimestamp.clock.test.ts`).
    - **P2-2 (`threadFeedNativePerf.test.ts`):** Resolved — updated the two internal-duplicate case labels to `"generic fallback parity"`.
    - **P2-3 (devlog):** Resolved — pinned final SHAs and marked Phase C review complete.

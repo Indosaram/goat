@@ -16,8 +16,7 @@ Make the iOS native thread / GOAT Bot feed (`apps/mobile/modules/goat-thread-fee
 ## Work Class & PABCD Audit / Review Trail (Neon + Neon)
 
 - **Work class:** **C3** (replaces collection view layout engine, incremental markdown pipeline, code block layout, cell reuse caching, and `ExactRowID` hashing inside the native iOS feed module).
-- **Phase-A Independent Design Audit (`antigravity / gemini-4-neon`, `thought_level: high`, `role: review`):**
-  - Task ID: `thr_01d92a18f80f7b982cd827899eefa0ef`
+- **Phase-A Independent Design Audit:**
   - Round 1 + compact follow-up returned `BLOCK` with 6 P0 and 6 P1 findings (all resolved in design before Phase-B implementation):
     - P0 #1: Base `FeedCell.preferredLayoutAttributesFitting` must use `systemLayoutSizeFitting` with horizontal `.required` / vertical `.fittingSizeLevel` so all 10 Auto Layout cell subclasses size accurately under a custom `UICollectionViewLayout`.
     - P0 #2: Guard `collectionView.numberOfSections > 0`, source `itemCount` and row IDs from the live collection view/data source (never `model.rows.count` out of sync), return fresh `UICollectionViewLayoutAttributes`, and invalidate siblings below interior height changes.
@@ -26,8 +25,7 @@ Make the iOS native thread / GOAT Bot feed (`apps/mobile/modules/goat-thread-fee
     - P0 #5: Never retain `FeedModel`'s full `String` in `MarkdownCache` (preserving unique Swift COW ownership for O(1) `value.append(text)`); drive incremental appends from `delta.textDeltas` with cross-chunk raw-LF (`\r` + `\n` vs `\r` + `\r\n`) handling and `FeedMarkdown.parseNormalized`.
     - P0 #6: `ExactRowID.hash(into:)` must feed `hasher.combine(bytes:)` identically on both contiguous Swift `String` and bridged `NSString` fallback buffers.
     - P1 #1–#6: Invalidate height/render caches on `toggle`, `resetWindow`, `setContentPadding`, off-screen streaming, theme, Dynamic Type, and memory warnings; keep `self.row` updated in all `updateText` overrides (fixing stale `FeedToolCell.row`); widen `FeedUserCell` bubble on same-line streaming; keep `baseSnapshot` free of sticky reconfigure/reload marks; pool excess `FeedMessageFooter` buttons off-hierarchy with tag dispatch; isolate `.hangulWordPriority` paragraph styles to prose (never code/tool); flush stale off-screen heights on `scrollToBottom`.
-- **Phase-C Independent Regression Review (`antigravity / gemini-4-neon`, `thought_level: high`, `role: review`, fresh reviewer thread):**
-  - Task ID: `thr_d53fbb0b070204be1d065013d80a3087`
+- **Phase-C Independent Regression Review:**
   - Round 1 on `61aeb911bf`: `REQUEST_CHANGES` (2 P0, 1 P1, 1 P2, 1 P3):
     - P0 #1: `FeedCollectionViewLayout.affectedIndexPaths(from:)` invalidated only up to `maxVisible + 16`, leaving UIKit's internal attribute cache stale for previously visited far-tail items after an interior height change -> fixed to invalidate `start..<itemCount` for interior changes while keeping O(1) `[start]` for tail streaming (Test 11).
     - P0 #2: `advanceMarkdownCaches(from: delta.textDeltas)` ran after `dataSource.apply`, allowing double-append when an off-screen row mounted in the same mixed structural + `appendText` batch -> moved ahead of `dataSource.apply` (Test 12).
