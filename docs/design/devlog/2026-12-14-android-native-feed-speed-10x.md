@@ -45,7 +45,7 @@ instant and native-smooth (10x target on hot native paths) with **unchanged arch
 ## Active Branches/SHAs
 | Branch | Owner (lane/thread) | Scope | Tip or landed SHA (date) |
 |---|---|---|---|
-| `goat2_speed1214_android` | Android speed lead | `apps/mobile/modules/goat-thread-feed/android/**` + devlog | `1fa9814f363` (minimal compile fix) + speed optimization commit (2026-12-14) |
+| `goat2_speed1214_android` | Android speed lead | `apps/mobile/modules/goat-thread-feed/android/**` + devlog | `1fa9814f363` (minimal compile fix) -> `71ce38297e` (speed opts) -> `10a2fb6373` (review R1 fixes, `APPROVE` in R2) (2026-12-14) |
 
 ## Verification Proofs
 
@@ -109,7 +109,8 @@ Observed via `FeedPerformanceAndSemanticsTest.benchmarkAndroidFeedWorkloads` on 
   - **P2 #3 (Fixed):** Separated always-on `deterministicWorkCountsStayZero()` (`assertEquals(0, ...)`) from `GOAT_BENCH=1`/`-Dgoat.bench=1`-gated `benchmarkAndroidFeedWorkloads()`.
   - **P3 #4 (Verified parity):** Original `applyText` computed `paint.fontMetricsInt.let { it.descent - it.ascent }` (excluding leading), matching `fm.descent - fm.ascent` identically.
   - **P3 #5 (Fixed):** Added O(1) `heldRows[item.position].id != item.id` guard on `updatedPositions` in `FeedModel.kt`.
-- **Round 2 (`thr_cb4dafbed5648b6f6fe2e0562ab184d2`, continued):** *(in progress)*.
+- **Round 2 (`thr_cb4dafbed5648b6f6fe2e0562ab184d2`, continued, `antigravity / gemini-4-neon`, `thought_level: high`) on `10a2fb6373`:** **`APPROVE`** (0 P0, 0 P1, 0 P2, 0 P3 remaining). Confirmed all Round 1 P1/P2/P3 items closed, scope strictly within `apps/mobile/modules/goat-thread-feed/android/**` + devlog, and clean tree ready to push.
 
 ## Open Gaps
-- Complete Phase C independent Neon review, push `goat2_speed1214_android`, and rebuild `1fa9814f363` with `PEN_CHANNEL=dev APP_VARIANT=development` verifying `Channel=dev` in `libgojni.so`.
+- Rebuilding `1fa9814f363` BEFORE APK with `PEN_CHANNEL=dev APP_VARIANT=development` and verifying `Channel=dev` in `libgojni.so`; AFTER APK awaits coordinator's combined integration SHA.
+- On-device/emulator paired E2E remains `NOT RUN` on headless `lidge` and runs on the coordinator's local Android emulator using the delivered `arm64-v8a` Release Hermes Dev APKs.
