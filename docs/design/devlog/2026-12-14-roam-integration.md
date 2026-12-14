@@ -1,5 +1,9 @@
 # Mobile connection recovery across layers
 
+## Final integration results
+
+At code commit `7d87ce32e0`, 20 silent swaps delivered all 40 new messages in order without a duplicate or a session gap. Four broader scripts cut socket opens from 341 to 171. They still recorded 23 visible interruptions totaling 7.8 seconds, unchanged from the baseline. These synthetic tests measure connection work and continuity. They do not measure battery life or predict a device-wide improvement.
+
 ## Scope and baseline
 
 On 2026-12-14 the integration branch `goat2_roam1214_integration` started at `bb53137d1d4b`. It covers mobile connectivity only. The parent owns device runs and landing. Treat every switch here as a synthetic input and count work as a proxy for radio use.
@@ -25,7 +29,7 @@ Observed green with the same command, this time overlaying the four changed Go f
 - Native `142ed30811d` merged at `7167ee7c16`. The independent Grok audit found no P0/P1. Its residual risks are a real timeout coinciding with eviction, a concurrent non-cancellation setup error reaching waiters, and a silent peer holding a slot after confirmation. In `apps/mobile/modules/goat-pen/go`, the race run below passed 69 cases including subtests with no skips. The 12 queued GETs used one replacement and had no failures. The two upload replay guards passed. `go vet -p 2 .` and `gofmt -l direct.go session_pool*.go` were clean.
 - The separate loopback Pen tests in `pen` passed four top-level tests plus two subtests. Seed 20261204 exercised 8 handoffs, 6 cuts, 3 background transitions and 2 revocations. It counted 21 answers, 14 unknown and 5 unsent outcomes. The test checks for orphaned sessions and duplicate runs. It does not demonstrate delivery of unanswered commands.
 - Chats `bea249a524` merged at `5fc955fa0a`. The 67-file selection in [the Chats devlog](2026-12-14-mobile-chat-roaming.md#checks), run locally with two workers, passed 621 tests, with no skips. This includes the mounted Bot and Thread components, tab selection, revoked access, pending sends and draft recovery.
-- Wake `d83ef199bc` merged at `60470791f9`. At `7b8081e7a5` ten paired background changes over 30 virtual seconds added 30 network reads, 30 tailnet reads, ten relay resets and ten evictions. The first harness also left optional subscriptions pending, so its extra wire probes were not an idle control. At `4ae259a664` the host answers those subscriptions and the test checks that no requests are pending. The same ten changes add zero reads, resets, evictions, dials or writes.
+- Wake `d83ef199bc` merged at `60470791f9`. At `7b8081e7a5` ten paired background changes over 30 virtual seconds added 30 network reads, 30 tailnet reads, ten relay resets and ten evictions. The first harness left optional subscriptions pending. Its extra wire probes included unrelated recovery work. At `4ae259a664` the host answers those subscriptions and the test checks that no requests are pending. The same ten changes add zero reads, resets, evictions, dials or writes.
 
 ```sh
 # apps/mobile/modules/goat-pen/go
@@ -51,8 +55,64 @@ NOT RUN: iOS and Android builds, devices, production handoffs, energy measuremen
 
 ## Refusal during handover
 
-The provisional lease input `175ca18f75` merged at `704f867c1a`. Its offline parking behavior is under review. The parent reported that a follow-up will remove parking. Treat these results as intermediate.
+The provisional lease input `175ca18f75` merged at `704f867c1a`. The final lease removed offline parking. These are intermediate results.
 
 Observed at `5889cf7d41`. Four of twelve coupled tests failed. A denied replacement retried on a fresh socket or left the supervisor showing offline. A direct upgrade that reported an explicit unlisting invoked the revocation wipe but left the relay marked connected. Inferred from `packages/client-runtime/src/connection/connectedLease.ts:329-362,374-388` and `supervisor.ts:1426-1431`: the monitor treated the refusal like any other failed dial, and the blocked supervisor accepted a path change as reason to retry.
 
 At `34a26dda6d` the lease monitor propagates a Pen server credential refusal from either kind of dial. While blocked by that refusal the supervisor ignores passive path and app wakeups but accepts connect, disconnect, retry or credential changes. A restarting host still uses transient backoff. All 12 coupled tests and the 50-file client-runtime selection (671 tests) passed. The mobile startup graph on iOS and Android, launch metrics, splash coordination and mobile connection tests passed 489 cases with the opt-in fleet measurement skipped. The speed branch was not in this run. The connectivity diff leaves startup entrypoints, App and feed UI untouched.
+
+## Final lease and handover checks
+
+Merged `41fa0c973c` at `d313775999`. Relative to that input, only the integration refusal handling differs in client-runtime production code. The combined review covered the event counter added by `6b6f796f08`. At `7d87ce32e0` the supervisor counts a move before queuing the signal (`packages/client-runtime/src/connection/supervisor.ts:445-452`). The replacement records the last confirmed count. The next monitor checks the count again after publication (`connectedLease.ts:648-661`). A newer move starts a fresh probe even if the previous queue was drained. The new lease rechecks its candidate's close watcher and current route. Exiting an attempt without a valid handover releases the held session.
+
+Observed on `7d87ce32e0`. In `apps/mobile/src/connection/roaming.integration.test.ts`, the pending Bot message stays in flight at 2,999 ms. At 3,000 ms of offline silence the supervisor clears the session and the queue reports a failed attempt. No injected socket close is needed. Replay confirms the same request ID after return without another send. An explicit refusal during replacement or upgrade closes the old session and blocks passive redials. The test separately exercises recovery by explicit retry. The combined suite also checks zero socket and listener leaks after each case.
+
+### Simulation and wire measurements
+
+Reproduced with the following command at the repository root. The three files passed all 23 tests, including the handover event, third path notification, closed candidates and revoked old session cases. Baseline counters are the recorded `75f3f896917` reference in `packages/client-runtime/src/connection/roamSimulation.test.ts:500-517` and the [lease devlog](2026-12-14-roam-lease-continuity.md#verification-proofs). The final counters are from the integrated run.
+
+```sh
+pnpm --filter @goat2/client-runtime exec vp test run --maxWorkers=2 --reporter=verbose --silent=false src/connection/roamSimulation.test.ts src/connection/roamLease.test.ts src/goat2/resumeRaceE2e.test.ts
+```
+
+| Four fixed seeds, 448 supervisor events | Recorded baseline | Integration |
+| --- | ---: | ---: |
+| Socket opens | 341 | 171 |
+| Opens that never carried a session | 207 | 71 |
+| Replacement dials beside a working socket | 153 | 6 |
+| Upgrade dials that never carried a session | 30 | 63 |
+| Avoidable reconnects | 130 | 16 |
+| Avoidable with no offline report since the last swap | 71 | 0 |
+| Avoidable with an offline report since the last swap | 59 | 16 |
+| Session gaps | 130 | 23 |
+| Zero-duration status drops | 107 | 0 |
+| Visible interruptions while online | 23 | 23 |
+| Time visibly degraded while online | 7.8 s | 7.8 s |
+| Connected status over a dead or missing socket | 132.6 s | 105.8 s |
+
+The 171 opens comprised 27 full dials, 58 replacements and 86 upgrade attempts. Upgrade attempts accounted for 63 of 71 unused opens. The 16 remaining avoidable reconnects all followed an offline report since the previous swap. That classification does not identify the exact cause of each reconnect. All 50 simulated recoveries finished. Recovery p95 was 2,135 / 1,990 / 1,700 / 2,420 ms for seeds 1–4. Median recovery got slower on three scripts, by up to 292 ms. The visible-status counters use 200 ms samples.
+
+The separate 20-swap test used the real driver and wire with a synthetic host, 120 notices and 21 opens. It measured 100 probes during healthy bursts, 20 during swaps and 21 setup status frames. Healthy bursts triggered no reconnects. Each replacement subscribed from the last cursor. The longest swap took 150 virtual ms with an immediately answering replacement. The test observed no session gaps, transient status changes or degraded time. Its timing excludes real network and native scheduling delays.
+
+## Final gates at `7d87ce32e0`
+
+The following selections ran with local doubles or loopback and at most two concurrent package test workers. The focused 12-case mobile test and 23-case metrics run are subsets of the package selections.
+
+- Runtime passed 674 tests in 50 files. Mobile passed 1,110 tests in 116 files, with one skip. The existing opt-in fleet benchmark at `apps/mobile/src/connection/fleet-perf.test.tsx:438` was disabled. Both startup graph guards ran. Expo emitted missing-source warnings for dependency source maps.
+- The two race-enabled Go commands above passed 75 cases including subtests, with no skips. The interrupted setup case delivered 12 of 12 responses over one new path dial. Bridge vet and formatting passed.
+- Both package typechecks and changed-file Oxlint exited zero. Root ratchets, web catalog checks, discipline and whitespace checks passed. The first ratchet attempt on a filtered installation lacked the web compiler. A frozen offline workspace install supplied the dependency.
+- `git merge-tree --write-tree HEAD b94c6df3df0fadf1dae616e5c79f262469f3e9af` returned a tree without conflicts. The speed branch remained separate. This establishes merge compatibility only.
+
+```sh
+pnpm --filter @goat2/client-runtime exec vp test run --maxWorkers=2 src/connection src/goat2/resumeRaceE2e.test.ts src/goat2/sessionRemovedPhone.test.ts src/goat2/commandMethod.test.ts src/operations/dispatch.realSupervisor.test.ts src/operations/dispatch.socketLoss.test.ts
+pnpm --filter @goat/mobile exec vp test run --maxWorkers=2 src/connection src/startupModuleGraph.test.ts src/features/home/splash-screen-coordinator.test.tsx src/lib/startupMetrics.test.ts GoatBotScreen. GoatBotRouteScreen. useMobileBotRoster. useMobileGoatBotSession. MobileBotChatSwitcher.test mobileGoatBotEnsure.test ThreadRouteScreen.resolved-creation ThreadDetailScreen. thread-route-hydration threadOutbox thread-outbox. remote-environment-projections.test use-thread-composer-state. useOfflineSnapshotAge.idle PendingMessageWaitReason thread-route-fallback.test useKeptPerComputer mobileGoatBotEnvironment useMobileGoatBotHomeMode GoatBotComposer.test ThreadScreenHost.test
+pnpm --filter @goat/mobile typecheck
+pnpm --filter @goat2/client-runtime typecheck
+pnpm lint:oxlint --threads=2 $(git diff --name-only bb53137d1d HEAD -- '*.ts' '*.tsx')
+pnpm check:ratchets
+pnpm check:i18n
+node scripts/check-discipline.ts bb53137d1d HEAD
+git diff --check bb53137d1d HEAD
+```
+
+NOT RUN: Fleet benchmark, full unfiltered package suites, a combined speed build, native app builds, physical path changes, device battery profiling, CI, PR or release.
