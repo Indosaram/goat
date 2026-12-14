@@ -374,7 +374,7 @@ afterEach(() => {
 });
 
 describe("queued task operation access", () => {
-  it.each(["message", "creation", "compaction"])(
+  it.each(["message", "creation", "compaction", "interruption"])(
     "parks an unknown %s result even if the session grant disappeared before the failure",
     async (kind) => {
       setOperateGrant("secondary", true);
@@ -398,9 +398,11 @@ describe("queued task operation access", () => {
       await state.manager.enqueue(queued);
       state.start.mockImplementationOnce(async () => {
         setOperateGrant("secondary", false);
+        if (kind === "interruption") return AsyncResult.failure(Cause.interrupt());
         return AsyncResult.failure(Cause.fail({ _tag: "Goat2ResultUnknownError" }));
       });
       await runDrain();
+      expect(state.start.mock.calls[0]?.[0].input.resendAfterSocketLoss).toBe(false);
       setOperateGrant("secondary", true);
       startDelivery();
       expect(appAtomRegistry.get(dispatchingQueuedMessageIdAtom)).toBeNull();
