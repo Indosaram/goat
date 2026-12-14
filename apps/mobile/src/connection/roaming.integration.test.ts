@@ -93,7 +93,7 @@ const pen = vi.hoisted(() => ({
   sendText: vi.fn(),
   cancelOpen: vi.fn(async () => {}),
   allowedRelays: async () => ["wss://relay.example"],
-  socketPath: async () => "direct",
+  socketPath: vi.fn(async () => "direct"),
   onTransportActivity: () => ({ remove() {} }),
   evictPenTunnelSessions: vi.fn(async () => 0),
   updateActiveAccountRoomsNetworkState: vi.fn(async (_state: string) => {}),
@@ -593,6 +593,9 @@ it("recovers a temporarily unregistered machine without treating it as revoked",
       h.silent.add("1");
       network("NONE");
       yield* tick(4_000);
+      // A restart closes the parked socket before the registration becomes available again.
+      h.hosts.get("1")!.drop();
+      yield* settle;
       pen.openSocket.mockRejectedValue(
         Object.assign(new Error("ERR_PEN_REFUSED: ERR_PEN_UNREGISTERED: restarting"), {
           code: "ERR_PEN_REFUSED",
@@ -725,6 +728,10 @@ it("retains the bot draft and history and reconciles a pending send without disp
       expect((yield* h.state).phase).toBe("offline");
       expect(h.projection()).toBe(retained);
       expect(yield* render).toBe(draft);
+      // A parked socket still owns this attempt until the OS reports the loss.
+      expect(queue.pendingInputs()).toMatchObject([{ state: "sending", clientKey: key }]);
+      h.hosts.get("1")!.drop();
+      yield* settle;
       expect(queue.pendingInputs()).toMatchObject([{ state: "failed", clientKey: key }]);
       h.advanceLog(cuts[1]!);
       network("WIFI");
@@ -887,6 +894,28 @@ it("honors an explicit refusal from a replacement dial while the old path stays 
       );
       network("CELLULAR");
       yield* tick(4_000);
+      expect(h.wipeRevoked.mock.calls).toEqual([["machine"]]);
+      expect(yield* h.state).toMatchObject({
+        phase: "blocked",
+        lastFailure: { reason: "permission" },
+      });
+      expect(Option.isNone(yield* SubscriptionRef.get(h.session))).toBe(true);
+      expect(h.hosts.get("1")!.socket.readyState).toBe(3);
+      expect(pen.openSocket).toHaveBeenCalledTimes(2);
+    }),
+  ));
+
+it("does not keep a live relay or repeat upgrade dials after the machine unlists this phone", () =>
+  run(
+    Effect.gen(function* () {
+      pen.socketPath.mockResolvedValueOnce("relay");
+      const h = yield* setup;
+      pen.openSocket.mockRejectedValue(
+        Object.assign(new Error("ERR_PEN_REFUSED: ERR_PEN_UNLISTED: no longer listed"), {
+          code: "ERR_PEN_REFUSED",
+        }),
+      );
+      yield* tick(37_000);
       expect(h.wipeRevoked.mock.calls).toEqual([["machine"]]);
       expect(yield* h.state).toMatchObject({
         phase: "blocked",
