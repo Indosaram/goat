@@ -75,7 +75,9 @@ const os = vi.hoisted(() => {
     };
   }
   return {
+    platform: "ios",
     app: events<string>(),
+    blur: events<string>(),
     network: events<Network>(),
     path: events<Path>(),
     state: "active",
@@ -96,7 +98,9 @@ const pen = vi.hoisted(() => ({
   evictPenTunnelSessions: vi.fn(async () => 0),
   updateActiveAccountRoomsNetworkState: vi.fn(async (_state: string) => {}),
   addNetworkPathListener: os.path.listen,
-  networkPathSummary: vi.fn(async () => "wifi"),
+  networkPathSummary: vi.fn(async () =>
+    os.platform === "android" ? "satisfied|wifi:validated:wlan0" : "satisfied|wifi|wifi:en0",
+  ),
   localTailnet: vi.fn(async () => false),
   forgetRelayWinners: vi.fn(async () => {}),
 }));
@@ -111,9 +115,15 @@ vi.mock("react-native", () => ({
     get currentState() {
       return os.state;
     },
-    addEventListener: (_event: string, fn: (state: string) => void) => os.app.listen(fn),
+    addEventListener: (event: string, fn: (state: string) => void) =>
+      (event === "blur" ? os.blur : os.app).listen(fn),
   },
-  Platform: { OS: "ios", Version: "18.0" },
+  Platform: {
+    get OS() {
+      return os.platform;
+    },
+    Version: "18.0",
+  },
 }));
 vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "1.0.0" } } }));
 vi.mock("expo-device", () => ({ DeviceType: { PHONE: 1 }, deviceType: 1 }));
@@ -368,6 +378,8 @@ afterEach(() => {
   files.clear();
   clearDefaultGoat2ThreadCursorStoreForTests();
   goat2ThreadConfirmations.clearForTests();
+  os.platform = "ios";
+  expect(os.blur.listeners.size).toBe(0);
   os.state = "active";
   os.current = { type: "WIFI", isConnected: true };
   expect([os.app.listeners.size, os.network.listeners.size, os.path.listeners.size]).toEqual([
@@ -739,40 +751,107 @@ it("retains the bot draft and history and reconciles a pending send without disp
   ));
 
 it("recovers a silent path after a suppressed burst even when native eviction stalls", () =>
-  run(Effect.gen(function* () {
-    const h = yield* setup;
-    for (let i = 0; i < 60; i++) {
-      const wifi = i % 2 === 1;
-      network(wifi ? "WIFI" : "CELLULAR");
-      os.path.emit({
-        summary: wifi ? "satisfied|wifi|wifi:en0,other:awdl0" : "satisfied|cellular|cellular:pdp_ip0",
-        satisfied: true,
-      });
-      yield* tick(400);
-    }
-    yield* tick(3_000);
-    const evictions = pen.evictPenTunnelSessions.mock.calls.length;
-    expect(evictions).toBeLessThanOrEqual(3);
-    expect(evictions).toBeGreaterThanOrEqual(2);
-    expect(pen.openSocket).toHaveBeenCalledTimes(1);
-    const eviction = Promise.withResolvers<number>();
-    pen.evictPenTunnelSessions.mockImplementationOnce(() => eviction.promise);
-    try {
+  run(
+    Effect.gen(function* () {
+      const h = yield* setup;
+      for (let i = 0; i < 60; i++) {
+        const wifi = i % 2 === 1;
+        network(wifi ? "WIFI" : "CELLULAR");
+        os.path.emit({
+          summary: wifi
+            ? "satisfied|wifi|wifi:en0,other:awdl0"
+            : "satisfied|cellular|cellular:pdp_ip0",
+          satisfied: true,
+        });
+        yield* tick(400);
+      }
+      yield* tick(3_000);
+      const evictions = pen.evictPenTunnelSessions.mock.calls.length;
+      expect(evictions).toBeLessThanOrEqual(3);
+      expect(evictions).toBeGreaterThanOrEqual(2);
+      expect(pen.openSocket).toHaveBeenCalledTimes(1);
+      const eviction = Promise.withResolvers<number>();
+      pen.evictPenTunnelSessions.mockImplementationOnce(() => eviction.promise);
+      try {
+        h.silent.add("1");
+        h.advanceLog(cuts[1]!);
+        network("CELLULAR");
+        os.path.emit({ summary: "satisfied|cellular|cellular:pdp_ip0", satisfied: true });
+        yield* tick(499);
+        expect(pen.evictPenTunnelSessions).toHaveBeenCalledTimes(evictions + 1);
+        expect(pen.openSocket).toHaveBeenCalledTimes(1);
+        yield* tick(1);
+        yield* tick(500);
+        yield* h.waitFor(() => h.synced() === 2);
+        expect(h.hosts.get("2")!.sent.filter((f) => f.type === "subscribe_thread")).toMatchObject([
+          { after: { epoch: "ep", seq: cuts[0] } },
+        ]);
+      } finally {
+        eviction.resolve(0);
+      }
+      yield* tick(3_000);
+      expect(pen.openSocket).toHaveBeenCalledTimes(2);
+    }),
+  ));
+
+it("keeps the last projection while a slow replacement opens, then applies the missed turn", () =>
+  run(
+    Effect.gen(function* () {
+      const h = yield* setup;
+      const first = h.projection();
+      const opened = Promise.withResolvers<string>();
+      pen.openSocket.mockImplementationOnce(() => opened.promise);
+      h.silent.add("1");
+      try {
+        network("CELLULAR");
+        yield* tick(500);
+        expect(pen.openSocket).toHaveBeenCalledTimes(2);
+        expect(pen.openSocket.mock.calls[1]![0]).toMatchObject({ racer: true });
+        h.advanceLog(cuts[1]!);
+        yield* tick(1_200);
+        expect(h.projection()).toBe(first);
+        expect(h.synced()).toBe(1);
+        expect(pen.cancelOpen).not.toHaveBeenCalled();
+      } finally {
+        opened.resolve("2");
+      }
+      yield* h.waitFor(() => h.synced() === 2);
+      expect(h.projection().messages.at(-1)?.id).toBe("msg_a_2");
+      expect(h.hosts.get("1")!.socket.readyState).toBe(3);
+      expect(h.hosts.get("2")!.socket.readyState).toBe(1);
+      expect(pen.openSocket).toHaveBeenCalledTimes(2);
+    }),
+  ));
+
+it("ignores Android standby churn for ten minutes, then recovers on a native-only VPN move", () =>
+  run(
+    Effect.gen(function* () {
+      os.platform = "android";
+      const h = yield* setup;
+      expect(os.blur.listeners.size).toBe(1);
+      const idle = h.writes.length;
+      for (let i = 0; i < 20; i++) {
+        os.path.emit({
+          summary: `satisfied|wifi:validated:wlan0,cellular:unvalidated:rmnet${i}`,
+          satisfied: true,
+        });
+        h.hosts.get("1")!.push({ type: "ping", at: i });
+        yield* tick(30_000);
+      }
+      expect(h.writes.slice(idle).map((frame) => frame.type)).toEqual(Array(20).fill("pong"));
+      expect(pen.evictPenTunnelSessions).not.toHaveBeenCalled();
+      expect(pen.forgetRelayWinners).not.toHaveBeenCalled();
+      expect(pen.openSocket).toHaveBeenCalledTimes(1);
       h.silent.add("1");
       h.advanceLog(cuts[1]!);
-      network("CELLULAR");
-      os.path.emit({ summary: "satisfied|cellular|cellular:pdp_ip0", satisfied: true });
-      yield* tick(499);
-      expect(pen.evictPenTunnelSessions).toHaveBeenCalledTimes(evictions + 1);
-      expect(pen.openSocket).toHaveBeenCalledTimes(1);
-      yield* tick(1);
+      os.path.emit({
+        summary: "satisfied|wifi:validated:wlan0,vpn:unvalidated:tun0",
+        satisfied: true,
+      });
+      yield* tick(1_500);
       yield* tick(500);
       yield* h.waitFor(() => h.synced() === 2);
-      expect(h.hosts.get("2")!.sent.filter(f => f.type === "subscribe_thread"))
-        .toMatchObject([{ after: { epoch: "ep", seq: cuts[0] } }]);
-    } finally {
-      eviction.resolve(0);
-    }
-    yield* tick(3_000);
-    expect(pen.openSocket).toHaveBeenCalledTimes(2);
-  })));
+      expect(pen.openSocket).toHaveBeenCalledTimes(2);
+      expect(h.projection().messages.at(-1)?.id).toBe("msg_a_2");
+    }),
+  ));
