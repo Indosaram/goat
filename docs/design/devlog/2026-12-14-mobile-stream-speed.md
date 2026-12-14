@@ -1,0 +1,31 @@
+# Mobile streaming performance
+
+## Scope and baseline
+
+The mobile trees at `32cec457f67` and integration base `deb3338fc8a` match. The latter adds web changes. Preserve the current React Native app, the native feed where available, and the existing RN handoff for richer content. The comparison targets shorter waits during streaming on iOS and Android. A faster component alone cannot establish how fast a phone feels.
+
+## Bot chat
+
+Observed on `deb3338fc8a` in `apps/mobile/src/features/goat-bot/`. After applying a batch, `GoatBotNativeFeed.tsx:200-235` asks for the latest window again. Even the same array went through indexes, filters and order checks in `goatBotNativeRowMapper.ts:479-513`. The original app at `916b5ccc1b2` used LegendList in `GoatBotScreen.tsx:785`. It had no native batch planner to lift.
+
+- At `41f00754797`, skip acknowledged windows, scan stable positions and send field then text operations for each changed row. Use the existing structural comparison for any id or kind mismatch. The independent design review required asserting the precise operation order on a late mismatch. The second check found no P0 or P1. The original read-count test failed with 11 reads of a stable id. Afterward 71 tests passed. A seeded differential probe compared operations for 5,000 edits, reorders, kind changes, insertions and removals against the base, with zero differences.
+- A second measurement showed mapping and eligibility still visited all messages. A React test failed with 12 reads of one historical id after the first change. At `047fe70bea5` the mounted feed can borrow its last verified simple window when the same immutable items, streaming set and captions are still present and only the last reply streams. It checks the latest text for rich content and validates the new row. Multiple sources, ambiguous ids, event actions, attachments, docked rows, new history and changed captions take the full path. No host, wire, eligibility rule or revision semantics changed.
+
+## Measurements
+
+Observed on Node 26.12.1 with the mobile Vite test runner, using both revisions in one process. The temporary test loaded the base mapper from `git show deb3338fc8a:apps/mobile/src/features/goat-bot/goatBotNativeRowMapper.ts` beside the current one. Each run built alternating user and bot rows with stable input objects and one live final reply. After mounting, 99 updates each appended one Korean phrase with a supplementary character. Each update ran mapping, native eligibility, batch planning, acceptance and the subsequent empty check. Assert one exact text append and no second batch. Alternate order each run, discard six warmup pairs, use 30 pairs. Values are milliseconds per 99 updates, nearest-rank p50 and p95. No React rendering, transport, native drawing or frame rate in these timings.
+
+| Rows | Base p50 | Updated p50 | Base p95 | Updated p95 |
+| ---: | ---: | ---: | ---: | ---: |
+| 20 | 0.732 | 0.112 | 1.099 | 0.167 |
+| 220 | 4.441 | 0.137 | 4.773 | 0.190 |
+| 1,000 | 25.119 | 0.284 | 27.454 | 0.339 |
+
+The smaller chat missed the 10x target. A changed reply still needs parsing. Copying row references and checking positions are linear in the size of the window. Cold opening a chat and changing the structure still do a full pass.
+
+## Verification
+
+- `pnpm --filter @goat/mobile test goatBotNativeRowMapper GoatBotNativeFeed GoatBotScreen.nativeFeed GoatBotMarkdown.media --maxWorkers=2` passed 81 tests and `pnpm --filter @goat/mobile typecheck` passed on the code in `047fe70bea5`. An earlier pass with React Compiler coverage passed 2,107 tests before tightening attachment and dock guards.
+- `node scripts/check-discipline.ts deb3338fc8a 047fe70bea5` passed. `pnpm check:ratchets` passed on the first change.
+- `node scripts/mobile-paired-e2e.ts --platform none` with the installed host seeded five threads and a bot chat and stopped cleanly. This checks fixture setup only.
+- NOT RUN: combined-head mobile CI, paired Release Hermes comparison and physical-device timings at this checkpoint.
