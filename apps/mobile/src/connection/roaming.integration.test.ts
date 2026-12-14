@@ -1,0 +1,730 @@
+/** @vitest-environment jsdom */
+// Inject only at the OS and native transport boundaries. In particular, neither supervisor signals
+// nor a replacement socket are supplied by the test.
+import { afterEach, expect, it, vi } from "vite-plus/test";
+import {
+  CHANNEL_GATEWAY_WS_METHODS,
+  CommandId,
+  EnvironmentId,
+  MessageId,
+  ThreadId,
+} from "@goat2/contracts";
+import type { ClientFrame } from "../../../../packages/client-runtime/src/goat2/frames.ts";
+import {
+  presentConnectionState,
+  EnvironmentSupervisor,
+  Goat2PenConnectionTarget,
+} from "@goat2/client-runtime/connection";
+import { createElement } from "react";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
+import { Atom, AtomRegistry } from "effect/reactivity";
+import { createGoatBotSendQueue } from "@goat2/client-runtime/goatBot";
+import { goatBotIngestInput } from "@goat2/client-runtime/state/channels";
+import {
+  goat2ThreadConfirmations,
+  hasGoat2ConfirmedClientRequestId,
+} from "@goat2/client/thread-confirmation";
+import { mobileGoatBotEnvironmentInput } from "../features/goat-bot/mobileGoatBotEnvironments";
+import { useGoatBotDraftOwnerState } from "../features/goat-bot/useGoatBotDraftOwner";
+import { scopedThreadKey } from "../lib/scopedEntities";
+import { resolveThreadOutboxFailureAction } from "../state/thread-outbox-model";
+import { createRemoteEnvironmentProjectionAtoms } from "../state/remote-environment-projections";
+import { startThreadTurn } from "@goat2/client-runtime/operations";
+import { ClientCapabilities } from "@goat2/client-runtime/platform";
+import { Effect, Fiber, Layer, Option, Stream, SubscriptionRef } from "effect";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import * as TestClock from "effect/testing/TestClock";
+import { EMPTY_ENVIRONMENT_THREAD_STATE } from "../../../../packages/client-runtime/src/state/threadState.ts";
+import {
+  prepareThreadStreamBatch,
+  foldThreadStreamBatch,
+} from "../../../../packages/client-runtime/src/state/threadStreamBatch.ts";
+import * as Authorization from "../../../../packages/client-runtime/src/authorization/service.ts";
+import * as Driver from "../../../../packages/client-runtime/src/connection/driver.ts";
+import * as Resolver from "../../../../packages/client-runtime/src/connection/resolver.ts";
+import { isGoat2SendOutcomeUnknown } from "../../../../packages/client-runtime/src/goat2/commandMethod.ts";
+import { buildLongThreadLog } from "../../../../packages/client-runtime/src/goat2/testing/longThreadFixture.ts";
+import { makeHostDouble } from "../../../../packages/client-runtime/src/goat2/testing/hostDouble.ts";
+import { clearDefaultGoat2ThreadCursorStoreForTests } from "../../../../packages/client-runtime/src/goat2/threadMethod.ts";
+import { subscribeThreadItems } from "../../../../packages/client-runtime/src/rpc/client.ts";
+import * as RpcHttp from "../../../../packages/client-runtime/src/rpc/http.ts";
+import * as RpcSession from "../../../../packages/client-runtime/src/rpc/session.ts";
+import { createOfflineRevocation } from "./offlineRevocation";
+import {
+  createMobilePenSocket,
+  layerConnectivity,
+  layerWakeups,
+  penSocketOpenOptions,
+} from "./platform";
+
+type Network = { type: string; isConnected: boolean };
+type Path = { summary: string; satisfied: boolean };
+const os = vi.hoisted(() => {
+  function events<T>() {
+    const listeners = new Set<(event: T) => void>();
+    return {
+      listeners,
+      listen(fn: (event: T) => void) {
+        listeners.add(fn);
+        return { remove: () => listeners.delete(fn) };
+      },
+      emit(event: T) {
+        for (const fn of listeners) fn(event);
+      },
+    };
+  }
+  return {
+    app: events<string>(),
+    network: events<Network>(),
+    path: events<Path>(),
+    state: "active",
+    current: { type: "WIFI", isConnected: true },
+    read: vi.fn(async (): Promise<Network> => os.current),
+  };
+});
+const pen = vi.hoisted(() => ({
+  openSocket: vi.fn(),
+  closeSocket: vi.fn(),
+  onSocketMessage: vi.fn(),
+  onSocketClose: vi.fn(),
+  sendText: vi.fn(),
+  cancelOpen: vi.fn(async () => {}),
+  allowedRelays: async () => ["wss://relay.example"],
+  socketPath: async () => "direct",
+  onTransportActivity: () => ({ remove() {} }),
+  evictPenTunnelSessions: vi.fn(async () => 0),
+  updateActiveAccountRoomsNetworkState: vi.fn(async (_state: string) => {}),
+  addNetworkPathListener: os.path.listen,
+  networkPathSummary: vi.fn(async () => "wifi"),
+  localTailnet: vi.fn(async () => false),
+  forgetRelayWinners: vi.fn(async () => {}),
+}));
+vi.mock("@goat/mobile-pen-native", () => pen);
+vi.mock("expo", () => ({ requireOptionalNativeModule: () => null }));
+vi.mock("expo-network", () => ({
+  getNetworkStateAsync: os.read,
+  addNetworkStateListener: os.network.listen,
+}));
+vi.mock("react-native", () => ({
+  AppState: {
+    get currentState() {
+      return os.state;
+    },
+    addEventListener: (_event: string, fn: (state: string) => void) => os.app.listen(fn),
+  },
+  Platform: { OS: "ios", Version: "18.0" },
+}));
+vi.mock("expo-constants", () => ({ default: { expoConfig: { version: "1.0.0" } } }));
+vi.mock("expo-device", () => ({ DeviceType: { PHONE: 1 }, deviceType: 1 }));
+vi.mock("expo-crypto", () => ({
+  randomUUID: () => crypto.randomUUID(),
+  CryptoDigestAlgorithm: { SHA256: "SHA-256" },
+  digest: async () => new ArrayBuffer(32),
+}));
+const files = vi.hoisted(() => new Map<string, string>());
+vi.mock("expo-file-system", () => ({
+  Paths: { document: { uri: "file:///synthetic/" } },
+  Directory: class {
+    create() {}
+  },
+  File: class {
+    constructor(
+      readonly parentDirectory: unknown,
+      readonly name: string,
+    ) {}
+    get exists() {
+      return files.has(this.name);
+    }
+    create() {
+      files.set(this.name, "");
+    }
+    text() {
+      return Promise.resolve(files.get(this.name));
+    }
+    write(contents: string) {
+      files.set(this.name, contents);
+    }
+    moveSync(target: { name: string }) {
+      files.set(target.name, files.get(this.name)!);
+      files.delete(this.name);
+    }
+  },
+}));
+vi.mock("expo-secure-store", () => ({ getItemAsync: async () => null }));
+vi.mock("expo-sqlite", () => ({
+  openDatabaseSync: () => ({
+    execSync() {},
+    getFirstSync: () => null,
+    getAllSync: () => [],
+    runSync() {},
+  }),
+}));
+vi.mock("../lib/runtime", async () => ({ layer: (await import("effect/Layer")).empty }));
+
+const target = new Goat2PenConnectionTarget({
+  environmentId: EnvironmentId.make("machine"),
+  label: "Machine",
+  connectionId: "pen:node",
+  nodeId: "node",
+  noisePub: "pub",
+  relays: ["wss://relay.example"],
+  phoneKeyRef: "ref",
+});
+const threadId = ThreadId.make("t-1");
+
+const history = buildLongThreadLog({
+  totalTurns: 3,
+  toolsPerTurn: 0,
+  childCount: 0,
+  threadId,
+}).lines;
+const cuts = history.filter((line) => line.type === "run.finished").map((line) => line.seq);
+
+function transport() {
+  const hosts = new Map<string, ReturnType<typeof makeHostDouble>>();
+  const writes: ClientFrame[] = [];
+  const silent = new Set<string>();
+  const wipeRevoked = vi.fn(async (_id: string) => {});
+  const revocation = createOfflineRevocation({ wipeRevoked, reinstate: async () => {} });
+  const refused = vi.fn(revocation.refused);
+  let through = cuts[0]!;
+  pen.openSocket.mockImplementation(async () => String(pen.openSocket.mock.calls.length));
+  pen.onSocketMessage.mockImplementation((id: string, receive: (msg: { text: string }) => void) => {
+    // The native bridge queues phone_hello until this listener attaches.
+    const host = makeHostDouble({
+      command: () => undefined, // the command reached the peer, the acknowledgement never comes back
+      subscriptions: {
+        subscribe_cards: [
+          {
+            type: "bot_changed",
+            bot: {
+              botId: "main",
+              name: "GOAT Bot",
+              role: "main",
+              purpose: "Coordinate",
+              sessionThreadId: threadId,
+              face: { shape: "circle", color: "gray", goat: true },
+              defaultModelSelection: { instanceId: "codex", model: "gpt-5" },
+            },
+          },
+          { type: "cards_caught_up", cursor: { epoch: "ep", cardSeq: 1 } },
+        ],
+        subscribe_thread: (frame) => [
+          ...history
+            .filter((line) => line.seq > (frame.after?.seq ?? 0) && line.seq <= through)
+            .map((line) => ({ type: "thread_event" as const, threadId, line })),
+          { type: "thread_caught_up", threadId, cursor: { epoch: "ep", seq: through } },
+        ],
+      },
+    });
+    hosts.set(id, host);
+    const listener = (event: { type?: string; data?: unknown }) =>
+      receive({ text: String(event.data) });
+    host.socket.addEventListener("message", listener);
+    return { remove: () => host.socket.removeEventListener("message", listener) };
+  });
+  pen.onSocketClose.mockImplementation(
+    (id: string, close: (event: { code: number; reason: string; clean: boolean }) => void) => {
+      const host = hosts.get(id)!;
+      const listener = () => close({ code: 1000, reason: "closed", clean: true });
+      host.socket.addEventListener("close", listener);
+      return { remove: () => host.socket.removeEventListener("close", listener) };
+    },
+  );
+  pen.closeSocket.mockImplementation(async (id: string) => hosts.get(id)!.socket.close());
+  pen.sendText.mockImplementation(async (id: string, text: string) => {
+    writes.push(JSON.parse(text));
+    if (!silent.has(id)) hosts.get(id)!.socket.send(text);
+  });
+  return {
+    hosts,
+    writes,
+    silent,
+    refused,
+    wipeRevoked,
+    advanceLog: (seq: number) => {
+      through = seq;
+    },
+  };
+}
+
+function network(type: string) {
+  os.current = { type, isConnected: type !== "NONE" };
+  os.network.emit(os.current);
+}
+function app(state: string) {
+  os.state = state;
+  os.app.emit(state);
+}
+
+const settle = Effect.gen(function* () {
+  for (let i = 0; i < 100; i++) yield* Effect.yieldNow;
+});
+const tick = (ms: number) =>
+  Effect.gen(function* () {
+    yield* settle;
+    yield* Effect.promise(() => vi.advanceTimersByTimeAsync(ms));
+    yield* TestClock.adjust(ms);
+    yield* settle;
+  });
+
+const setup = Effect.gen(function* () {
+  const link = transport();
+  const driver = yield* Driver.make.pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        Layer.mock(Authorization.RemoteEnvironmentAuthorization)({
+          rememberCheckedDescriptor: () => Effect.void,
+        }),
+        Layer.mock(Resolver.ConnectionResolver)({
+          prepare: () => Effect.die("unexpected descriptor lookup"),
+        }),
+        Layer.mock(RpcSession.RpcSessionFactory)({
+          connect: () => Effect.die("unexpected legacy session"),
+        }),
+        Layer.succeed(ClientCapabilities.PrimaryEnvironmentAuth, {
+          bearerToken: Effect.succeed(Option.none()),
+        }),
+        RpcHttp.layerRemoteHttpClient(() => Promise.reject(new Error("unexpected HTTP"))),
+        Layer.succeed(ClientCapabilities.Goat2PenSocket, {
+          open: (machine, options) =>
+            createMobilePenSocket(machine, {
+              ...penSocketOpenOptions(options),
+              loadNoiseKey: async () => "synthetic",
+              offlineRevocation: { refused: link.refused },
+            }),
+        }),
+      ),
+    ),
+  );
+  const platform = yield* Layer.build(Layer.mergeAll(layerConnectivity, layerWakeups));
+  const supervisor = yield* EnvironmentSupervisor.make(
+    { target, profile: Option.none(), enabled: true },
+    { initiallyDesired: true, useFullJitterReconnectBackoff: true },
+  ).pipe(Effect.provideService(Driver.ConnectionDriver, driver), Effect.provide(platform));
+  const provide = Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+  const state = SubscriptionRef.get(supervisor.state);
+  let view = EMPTY_ENVIRONMENT_THREAD_STATE;
+  let sequence = 0;
+  let synced = 0;
+  yield* subscribeThreadItems(threadId, () =>
+    Effect.sync(() => ({
+      threadId,
+      ...(sequence ? { afterSequence: sequence } : {}),
+    })),
+  ).pipe(
+    Stream.runForEach(([, item]) =>
+      Effect.sync(() => {
+        const batch = prepareThreadStreamBatch([item], sequence);
+        const [, next] = foldThreadStreamBatch(view, batch, synced === 0);
+        sequence = batch.sequence;
+        if (Option.isSome(next)) view = next.value;
+        if (batch.sawSynchronized) synced++;
+      }),
+    ),
+    provide,
+    Effect.forkScoped,
+  );
+  const waitFor = (ready: () => boolean) =>
+    Effect.gen(function* () {
+      for (let i = 0; i < 2_000 && !ready(); i++) yield* Effect.yieldNow;
+      const { phase, generation, lastFailure } = yield* state;
+      expect(
+        ready(),
+        JSON.stringify({
+          phase,
+          generation,
+          lastFailure,
+          synced,
+          path: os.path.listeners.size,
+          net: os.network.listeners.size,
+          sent: link.writes.map((f) => f.type),
+        }),
+      ).toBe(true);
+    });
+  yield* waitFor(() => synced === 1 && os.path.listeners.size === 1);
+  yield* settle;
+  return {
+    ...link,
+    state,
+    session: supervisor.session,
+    retry: supervisor.retryNow,
+    provide,
+    waitFor,
+    projection: () => Option.getOrThrow(view.data),
+    synced: () => synced,
+  };
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.clearAllMocks();
+  files.clear();
+  clearDefaultGoat2ThreadCursorStoreForTests();
+  goat2ThreadConfirmations.clearForTests();
+  os.state = "active";
+  os.current = { type: "WIFI", isConnected: true };
+  expect([os.app.listeners.size, os.network.listeners.size, os.path.listeners.size]).toEqual([
+    0, 0, 0,
+  ]);
+});
+
+function run<A, E>(program: Effect.Effect<A, E, import("effect/Scope").Scope>) {
+  vi.useFakeTimers({
+    toFake: ["Date", "setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+  });
+  return Effect.runPromise(program.pipe(Effect.scoped, Effect.provide(TestClock.layer())));
+}
+
+it("keeps a responsive session through a short wake and a Wi-Fi to cellular change", () =>
+  run(
+    Effect.gen(function* () {
+      const h = yield* setup;
+      const before = h.writes.length;
+      app("background");
+      yield* tick(2_000);
+      app("active");
+      yield* tick(500);
+      network("CELLULAR");
+      yield* tick(2_000);
+      expect(pen.forgetRelayWinners).toHaveBeenCalled();
+      expect(h.writes.slice(before).some((frame) => frame.type === "subscribe_host_status")).toBe(
+        true,
+      );
+      expect(h.writes.filter((frame) => frame.type === "subscribe_thread")).toHaveLength(1);
+      expect(pen.openSocket).toHaveBeenCalledTimes(1);
+      expect(h.synced()).toBe(1);
+      expect(yield* h.state).toMatchObject({ phase: "connected", generation: 1 });
+    }),
+  ));
+
+it("resumes twice from the last applied cursor and never replays an unacknowledged mobile send", () =>
+  run(
+    Effect.gen(function* () {
+      const h = yield* setup;
+      const send = yield* startThreadTurn({
+        threadId,
+        commandId: CommandId.make("roam-once"),
+        creationSource: "mobile",
+        message: {
+          role: "user",
+          messageId: MessageId.make("message"),
+          text: "once",
+          attachments: [],
+        },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+        dispatchMode: "start",
+        resendAfterSocketLoss: false,
+      }).pipe(
+        h.provide,
+        Effect.provideService(
+          SecureRandom.SecureRandom,
+          SecureRandom.make((size) => new Uint8Array(size)),
+        ),
+        Effect.flip,
+        Effect.forkChild,
+      );
+      yield* h.waitFor(() => h.hosts.get("1")!.sent.some((frame) => frame.type === "send_input"));
+      for (const [index, type] of ["CELLULAR", "WIFI"].entries()) {
+        const old = h.hosts.get(String(index + 1))!;
+        h.silent.add(String(index + 1));
+        h.advanceLog(cuts[index + 1]!);
+        network(type);
+        yield* tick(1_000);
+        yield* h.waitFor(() => h.synced() === index + 2);
+        expect(old.socket.readyState).toBe(3);
+        expect(yield* h.state).toMatchObject({ phase: "connected", generation: index + 2 });
+        expect(h.projection().messages).toHaveLength(3 * (index + 2));
+        const live = h.hosts.get(String(index + 2))!;
+        const subs = live.sent.filter((f) => f.type === "subscribe_thread");
+        expect(subs).toMatchObject([{ after: { epoch: "ep", seq: cuts[index] } }]);
+        // Replay the previous assistant message on the *live* subscription.
+        live.push({
+          type: "thread_event",
+          subId: subs[0]!.subId,
+          threadId,
+          line: history[cuts[index + 1]! - 2],
+        });
+        yield* settle;
+      }
+      const error = yield* Fiber.join(send);
+      expect(isGoat2SendOutcomeUnknown(error)).toBe(true);
+      expect(
+        resolveThreadOutboxFailureAction({ stage: "start-turn", error, interrupted: false }),
+      ).toBe("uncertain");
+      expect(h.projection().messages.map((m) => m.id)).toEqual([
+        "in_00001",
+        "msg_u_1",
+        "msg_a_1",
+        "in_00002",
+        "msg_u_2",
+        "msg_a_2",
+        "in_00003",
+        "msg_u_3",
+        "msg_a_3",
+      ]);
+      expect(h.writes.filter((f) => f.type === "send_input")).toMatchObject([
+        { clientRequestId: "roam-once" },
+      ]);
+      expect(pen.openSocket).toHaveBeenCalledTimes(3);
+    }),
+  ));
+
+it("parks a truly silent offline path and reconnects once on same-type recovery", () =>
+  run(
+    Effect.gen(function* () {
+      const h = yield* setup;
+      const composer = yield* Effect.promise(() => import("../state/use-composer-drafts"));
+      yield* Effect.promise(composer.waitForComposerDraftsLoaded);
+      const draftKey = scopedThreadKey(target.environmentId, threadId);
+      composer.setComposerDraftText(draftKey, "before");
+      const before = h.projection();
+      h.silent.add("1");
+      network("NONE");
+      yield* tick(4_000);
+      expect(h.projection()).toBe(before);
+      expect(composer.getComposerDraftSnapshot(draftKey).text).toBe("before");
+      composer.setComposerDraftText(draftKey, "edited offline");
+      expect(yield* h.state).toMatchObject({ phase: "offline" });
+      yield* tick(60_000);
+      expect(pen.openSocket).toHaveBeenCalledTimes(1);
+      h.advanceLog(cuts[1]!);
+      network("WIFI");
+      yield* tick(1_000);
+      yield* h.waitFor(() => h.synced() === 2);
+      expect(composer.getComposerDraftSnapshot(draftKey).text).toBe("edited offline");
+      yield* Effect.promise(composer.flushComposerDrafts);
+      const stored = files.get("drafts.json")!;
+      expect(JSON.parse(stored).drafts[draftKey].text).toBe("edited offline");
+      expect(h.projection().messages.map((m) => m.id)).toEqual([
+        "in_00001",
+        "msg_u_1",
+        "msg_a_1",
+        "in_00002",
+        "msg_u_2",
+        "msg_a_2",
+      ]);
+      expect(yield* h.state).toMatchObject({ phase: "connected" });
+      expect(pen.openSocket).toHaveBeenCalledTimes(2);
+    }),
+  ));
+
+it("blocks a removed phone on the next dial and reports the refusal to offline storage", () =>
+  run(
+    Effect.gen(function* () {
+      const h = yield* setup;
+      h.silent.add("1");
+      network("NONE");
+      yield* tick(4_000);
+      pen.openSocket.mockRejectedValue(
+        Object.assign(new Error("ERR_PEN_REFUSED: ERR_PEN_UNLISTED: no longer listed"), {
+          code: "ERR_PEN_REFUSED",
+        }),
+      );
+      network("CELLULAR");
+      yield* tick(1_000);
+      expect(yield* h.state).toMatchObject({
+        phase: "blocked",
+        lastFailure: { reason: "permission" },
+      });
+      const connection = presentConnectionState(yield* h.state);
+      const { runtimeStateAtom } = createRemoteEnvironmentProjectionAtoms({
+        presentationAtom: () =>
+          Atom.make({
+            entry: { target, profile: Option.none(), enabled: true },
+            connection,
+            serverConfig: null,
+            refusedRouteIds: [],
+          }),
+        preparedConnectionAtom: () => Atom.make(Option.none()),
+        serverConfigAtom: () => Atom.make(null),
+      });
+      const registry = AtomRegistry.make();
+      try {
+        expect(registry.get(runtimeStateAtom(target.environmentId))).toMatchObject({
+          connectionRefused: true,
+          connectionState: "error",
+        });
+      } finally {
+        registry.dispose();
+      }
+      expect(h.wipeRevoked.mock.calls).toEqual([["machine"]]);
+      network("WIFI");
+      yield* tick(60_000);
+      expect(yield* h.state).toMatchObject({
+        phase: "blocked",
+        lastFailure: { reason: "permission" },
+      });
+      expect(pen.openSocket).toHaveBeenCalledTimes(2);
+      expect(h.refused.mock.calls).toEqual([["machine", "ref"]]);
+      expect(h.synced()).toBe(1);
+      pen.openSocket.mockResolvedValue("readmitted");
+      yield* h.retry;
+      yield* h.waitFor(() => h.synced() === 2);
+      expect(yield* h.state).toMatchObject({ phase: "connected" });
+    }),
+  ));
+
+it("recovers a temporarily unregistered machine without treating it as revoked", () =>
+  run(
+    Effect.gen(function* () {
+      const h = yield* setup;
+      h.silent.add("1");
+      network("NONE");
+      yield* tick(4_000);
+      pen.openSocket.mockRejectedValue(
+        Object.assign(new Error("ERR_PEN_REFUSED: ERR_PEN_UNREGISTERED: restarting"), {
+          code: "ERR_PEN_REFUSED",
+        }),
+      );
+      network("WIFI");
+      yield* tick(1_000);
+      expect(yield* h.state).toMatchObject({
+        phase: "backoff",
+        lastFailure: { reason: "transport" },
+      });
+      pen.openSocket.mockResolvedValue("restarted");
+      yield* tick(12_000);
+      yield* h.waitFor(() => h.synced() === 2);
+      expect(h.refused).not.toHaveBeenCalled();
+      expect(h.wipeRevoked).not.toHaveBeenCalled();
+      expect(yield* h.state).toMatchObject({ phase: "connected" });
+    }),
+  ));
+
+it("keeps background idle work bounded during repeated path notifications", () =>
+  run(
+    Effect.gen(function* () {
+      const h = yield* setup;
+      app("background");
+      yield* settle;
+      const counters = () => ({
+        reads: os.read.mock.calls.length,
+        tailnet: pen.localTailnet.mock.calls.length,
+        evictions: pen.evictPenTunnelSessions.mock.calls.length,
+        forgets: pen.forgetRelayWinners.mock.calls.length,
+        opens: pen.openSocket.mock.calls.length,
+        writes: h.writes.length,
+      });
+      const before = counters();
+      for (let i = 0; i < 10; i++) {
+        const wifi = i % 2 === 1;
+        network(wifi ? "WIFI" : "CELLULAR");
+        os.path.emit({ summary: wifi ? "wifi" : "cellular", satisfied: true });
+        yield* tick(3_000);
+      }
+      expect(counters()).toEqual(before);
+      expect(pen.updateActiveAccountRoomsNetworkState.mock.calls.at(-1)).toEqual(["background"]);
+      app("active");
+      yield* tick(1_000);
+      expect(yield* h.state).toMatchObject({ phase: "connected" });
+      expect(pen.openSocket).toHaveBeenCalledTimes(1);
+    }),
+  ));
+
+// Render the same draft owner through live, offline and live again. The send queue observes a
+// lost channel.ingest receipt and can reconcile only when the replay confirms its client key.
+it("retains the bot draft and history and reconciles a pending send without dispatching twice", () =>
+  run(
+    Effect.gen(function* () {
+      const h = yield* setup;
+      const clearDraft = vi.fn();
+      function Owner({ connected }: { connected: boolean }) {
+        const owner = useGoatBotDraftOwnerState(
+          {
+            botId: "main",
+            taskId: null,
+            environmentId: connected ? target.environmentId : null,
+            threadId: connected ? threadId : null,
+          },
+          clearDraft,
+        );
+        return createElement("textarea", {
+          key: owner.generation,
+          "data-owner": owner.destination,
+        });
+      }
+      const screen = document.createElement("div");
+      const mounted = createRoot(screen);
+      const render = Effect.gen(function* () {
+        const { connected } = mobileGoatBotEnvironmentInput({
+          environmentId: target.environmentId,
+          label: target.label,
+          connection: presentConnectionState(yield* h.state),
+          serverConfig: null,
+        });
+        flushSync(() => mounted.render(createElement(Owner, { connected })));
+        return screen.querySelector("textarea")!;
+      });
+      const key = "req_2";
+      const queue = createGoatBotSendQueue({
+        makeKey: () => key,
+        onChange: () => {},
+        canDispatch: () => true,
+        send: async ({ bot, text, clientKey, receivedAt }) => {
+          const session = Option.getOrThrow(
+            await Effect.runPromise(SubscriptionRef.get(h.session)),
+          );
+          const result = await Effect.runPromise(
+            session.client[CHANNEL_GATEWAY_WS_METHODS.ingest](
+              goatBotIngestInput({ bot, text, clientMessageId: clientKey, receivedAt }),
+            ),
+          );
+          return { requestKey: result.inputId };
+        },
+      });
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          queue.dispose();
+          mounted.unmount();
+        }),
+      );
+      const draft = yield* render;
+      draft.value = "next thought";
+      const confirmed = (clientRequestId = key) =>
+        hasGoat2ConfirmedClientRequestId({
+          environmentId: target.environmentId,
+          threadId,
+          clientRequestId,
+          projection: h.projection(),
+        });
+      expect(confirmed()).toBe(false);
+      const input = history.find(
+        (line) => line.type === "input.accepted" && line.clientRequestId === key,
+      );
+      if (input?.type !== "input.accepted") throw new Error("missing replay input");
+      queue.submit(input.text, { environmentId: target.environmentId, threadId });
+      yield* h.waitFor(() => h.hosts.get("1")!.sent.some((f) => f.type === "send_input"));
+      const retained = h.projection();
+      h.silent.add("1");
+      network("NONE");
+      yield* tick(4_000);
+      expect((yield* h.state).phase).toBe("offline");
+      expect(h.projection()).toBe(retained);
+      expect(yield* render).toBe(draft);
+      expect(queue.pendingInputs()).toMatchObject([{ state: "failed", clientKey: key }]);
+      h.advanceLog(cuts[1]!);
+      network("WIFI");
+      yield* tick(1_000);
+      yield* h.waitFor(() => h.synced() === 2);
+      queue.resume();
+      yield* settle;
+      expect(confirmed()).toBe(true);
+      queue.acknowledge(
+        new Set(
+          queue
+            .pendingInputs()
+            .map((message) => message.clientKey)
+            .filter((id) => confirmed(id)),
+        ),
+      );
+      expect(queue.pendingInputs()).toEqual([]);
+      expect(h.writes.filter((f) => f.type === "send_input")).toMatchObject([
+        { clientRequestId: key },
+      ]);
+      expect((yield* render).value).toBe("next thought");
+      expect(clearDraft).not.toHaveBeenCalled();
+    }),
+  ));
