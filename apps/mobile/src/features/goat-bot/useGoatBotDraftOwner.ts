@@ -43,7 +43,7 @@ export function useGoatBotDraftOwnerState(
     readonly chatId?: string | null | undefined;
   },
   onChange: () => void,
-): { readonly generation: number; readonly destinationKnown: boolean } {
+): { readonly generation: number; readonly destination: string | null } {
   const destination =
     current.environmentId === null || current.threadId === null
       ? null
@@ -74,6 +74,6 @@ export function useGoatBotDraftOwnerState(
     setOwner({ ...owner, destination });
   }
   return changed
-    ? { generation: owner.generation + 1, destinationKnown: destination !== null }
-    : { generation: owner.generation, destinationKnown: owner.destination !== null || destination !== null };
+    ? { generation: owner.generation + 1, destination }
+    : { generation: owner.generation, destination: owner.destination ?? destination };
 }

@@ -34,3 +34,26 @@ Ten new cases failed before production edits.
 - Returning grants reopened dispatch for an unacknowledged existing turn, creation
   and automatic compaction. Check and Discard cleared the uncertain state before
   removal succeeded. Keep the guard until removal completes.
+
+## Audit amendments
+
+At `a2e6533e3c1` a combined filtered run reported **19 failed**, one existing control
+passed and 186 were filtered out. The extra failures cover late tab completion after a
+newer pick, a recycled question action, missing refusal states, an interrupted dispatch
+and entering the offline queue after refusal. Creation also omitted
+`resendAfterSocketLoss: false`, enabling a second retry layer
+(`packages/client-runtime/src/operations/commands.ts:649,697` at base).
+
+- The reviewer's suggested retention of revoked chat data conflicts with revocation.
+  Keep the purge and replace indefinite loading with the refusal reason. In a thread,
+  forward typed authentication and permission failures to the existing error control
+  immediately, without enabling offline queuing.
+- The in-flight thread slot is held through settlement
+  (`apps/mobile/src/state/threadOutboxDelivery.ts:183,747`). After it releases,
+  the result must already be parked. Treat an interrupted turn as unconfirmed,
+  including the case where no tagged wire error has arrived yet.
+- Bot persistence already marks the attempt before ingest
+  (`packages/client-runtime/src/goatBot/sendQueue.ts:294-302`). The new guard belongs
+  before queue submission. Normal shell-backed thread selection wins before hydration
+  (`apps/mobile/src/features/threads/ThreadRouteScreen.tsx:296-317`). Do not infer
+  access to a missing shell and absent detail from an old view.

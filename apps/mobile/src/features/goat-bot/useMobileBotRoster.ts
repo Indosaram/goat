@@ -10,7 +10,7 @@ import { useEnvironmentQuery } from "../../state/query";
 import { pickMobileGoatBotHomeEnvironment } from "./goatBotHomeMode";
 import { useMobileGoatBotHomeMode } from "./useMobileGoatBotHomeMode";
 import { syncMobileGoatBotMembers } from "./mobileGoatBotMembers";
-import { useComputerReadable, useComputerStartingOver, useKeptRead } from "./useKeptPerComputer";
+import { useComputerRefused, useComputerReadable, useComputerStartingOver, useKeptRead } from "./useKeptPerComputer";
 import { useKeptBotSummary, type OfflineBotSummary } from "./useOfflineBotSummary";
 
 type SummaryRow = NonNullable<OfflineBotSummary["bots"]>["data"][number];
@@ -186,7 +186,8 @@ const EMPTY_LISTED_BOTS: ReadonlyArray<BotProfile> = [];
  * once the roster has answered, so it never falls back to main.
  */
 export function useMobileGoatBotMember(botId: string | undefined, rosterEnvironmentId?: string) {
-  const { environmentId, capabilities, profiles, bots, connected } = useMobileBotProfiles(botId);
+  const { selected, environmentId, capabilities, profiles, bots, connected } = useMobileBotProfiles(botId);
+  const refused = useComputerRefused(environmentId) || queryDenied(profiles.cause);
   const moved = rosterEnvironmentId !== undefined && rosterEnvironmentId !== environmentId;
   const unsupported =
     capabilities?.goatBotProfiles === false || capabilities?.goatBotMembers === false;
@@ -199,6 +200,7 @@ export function useMobileGoatBotMember(botId: string | undefined, rosterEnvironm
     member,
     main: botRosterGroups(listedBots).main,
     listedBots,
+    refusedBy: !moved && refused ? (selected?.label ?? environmentId) : null,
     missing:
       botId !== undefined &&
       member === null &&

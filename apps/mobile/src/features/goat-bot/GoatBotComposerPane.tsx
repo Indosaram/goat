@@ -84,6 +84,7 @@ export interface GoatBotComposerPaneProps {
   readonly canSend: boolean;
   /** Typing is open while the bot still connects (session canType); Send keeps waiting for canSend. */
   readonly canType?: boolean | undefined;
+  readonly connecting?: boolean;
   /** The selected bot chat (tab); null for the bot's own chat. */
   readonly chatThreadId?: string | null | undefined;
   readonly holdsDraft: boolean;
@@ -211,9 +212,11 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
     () => replaceText(templateDraft()),
   );
   const draftOwner = draftOwnerState.generation;
-  // Typing before the bot can take a message is open only while this draft has no destination yet: the first one that
-  // resolves adopts it, so early text can only reach this bot. After a destination is known, a reconnect waits for Send.
-  const editable = canSend || (canType && !draftOwnerState.destinationKnown);
+  // Only a confirmed send target owns a draft. While it reconnects, the displayed
+  // history may prove we are still editing that draft, but never enables Send.
+  const sameHistory = props.connecting === true &&
+    draftOwnerState.destination === JSON.stringify([historyEnvironmentId, threadId]);
+  const editable = canSend || (canType && (draftOwnerState.destination === null || sameHistory));
   const files = useGoatBotDraftAttachments(visible, draftOwner);
   const { attachments, intake } = files;
   const answering = useGoatBotAnswering(

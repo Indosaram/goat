@@ -113,6 +113,12 @@ interface Session {
   readonly machine: GoatBotEnsureMachine;
   readonly notHome: MobileGoatBotNotHome | null;
   readonly bot: ChannelBotRef | null;
+  /** A display anchor while the preference write lags. Never used to dispatch. */
+  readonly history: {
+    readonly bot: ChannelBotRef;
+    readonly savedThreadId: string | null;
+    readonly homeKey: string;
+  } | null;
   readonly connected: boolean;
   readonly canOperate: boolean;
   readonly queue: ReturnType<typeof createGoatBotSendQueue<DraftComposerAttachment>>;
@@ -449,6 +455,7 @@ function newSession(environmentId: EnvironmentId): Session {
     machine: initialGoatBotEnsure,
     notHome: null,
     bot: null,
+    history: null,
     connected: false,
     canOperate: false,
     queue,
@@ -710,6 +717,7 @@ export function useMobileGoatBotSession(
         machine: notHome ? retryGoatBotEnsure(latest.machine) : settled,
         notHome: notHome ? { homeKey, settingsSnapshot } : null,
         bot,
+        history: bot ? { bot, savedThreadId: home.botRef?.threadId ?? null, homeKey } : null,
         canOperate: notHome ? false : latest.canOperate,
       });
       if (bot) savePreferences({ goatBotRef: bot });
@@ -755,6 +763,7 @@ export function useMobileGoatBotSession(
     canOperate,
     canEnsure,
     home.loaded,
+    home.botRef?.threadId,
     homeReady,
     homeKey,
     settingsSnapshot,
@@ -768,7 +777,18 @@ export function useMobileGoatBotSession(
       ? session.machine.ensure
       : initialGoatBotEnsure.ensure;
   const confirmedBot = ensure.state === "confirmed" ? (session?.bot ?? null) : null;
-  const bot = confirmedBot ?? home.botRef;
+  // The saved preference can still point at a previous conversation. Do not change
+  // the feed key during revalidation of the same destination, even for one render.
+  const history = session?.history;
+  const waitingForConfirmation =
+    (ensure.state === "idle" || ensure.state === "pending") &&
+    (environment?.connecting || (connected && (sessionPending || canEnsure))) &&
+    !environment?.refused &&
+    history != null &&
+    history.homeKey === homeKey &&
+    home.botRef?.environmentId === environmentId &&
+    history.savedThreadId === home.botRef?.threadId;
+  const bot = confirmedBot ?? (waitingForConfirmation ? history.bot : home.botRef);
   const threadRef = useMemo(
     () => (visible && bot ? scopeThreadRef(bot.environmentId, bot.threadId) : null),
     [visible, bot],
@@ -794,6 +814,7 @@ export function useMobileGoatBotSession(
       update(confirmedBot.environmentId, {
         ...current,
         bot: null,
+        history: null,
         machine: retryGoatBotEnsure(current.machine),
       });
     }
@@ -1041,13 +1062,28 @@ export function useMobileGoatBotSession(
     capabilities?.goatBotAttachments === true && capabilities.attachmentUploads === true
       ? { maxUploadBytes: capabilities.fileAttachments?.maxUploadBytes ?? null }
       : null;
+  // Invalidate event handlers from a previous connection, tab or task at commit,
+  // before a delayed native submit can be mistaken for a new offline message.
+  const sendThreadId = sendBot?.threadId;
+  const sendOwner = useMemo(
+    () => canSend ? { connectionKey, sendThreadId, taskId, queue } : null,
+    [canSend, connectionKey, sendThreadId, taskId, queue],
+  );
+  const liveOwner = useRef(sendOwner);
+  useLayoutEffect(() => {
+    liveOwner.current = sendOwner;
+    return () => {
+      liveOwner.current = null;
+    };
+  }, [sendOwner]);
   const onSend = useCallback(
     (
       text: string,
       attachments: ReadonlyArray<DraftComposerAttachment> = [],
       routeTo?: GoatBotRouteTo,
     ) => {
-      if (!canSend || !sendBot || (!text.trim() && attachments.length === 0)) return false;
+      if (!sendOwner || liveOwner.current !== sendOwner || !sendBot) return false;
+      if (!text.trim() && attachments.length === 0) return false;
       if (!queue || !session) return false;
       // A message to another bot goes from this chat; it never answers this screen's task.
       if (routeTo !== undefined && taskId) return false;
@@ -1058,7 +1094,7 @@ export function useMobileGoatBotSession(
       session.retain(key, attachments);
       return true;
     },
-    [canSend, sendBot, queue, session, taskId],
+    [sendOwner, sendBot, queue, session, taskId],
   );
   // Bot chat tabs (#4246): open, close or reopen one of a bot's chats on the bot's own computer.
   const onChatTab = useCallback(
@@ -1078,20 +1114,20 @@ export function useMobileGoatBotSession(
   );
   const onAnswer = useCallback(
     (answer: string, answerTask?: ChannelTaskId, questionId?: ChannelQuestionId) => {
-      if (!canSend || !sendBot || !queue || !session) return false;
+      if (!sendOwner || liveOwner.current !== sendOwner || !sendBot || !queue || !session) return false;
       const target = answerTask ?? taskId ?? undefined;
       // A question id goes only with the task that asked it.
       const asked = answerTask === undefined ? undefined : questionId;
       session.retain(queue.submit(answer, sendBot, [], target, asked), []);
       return true;
     },
-    [canSend, sendBot, queue, session, taskId],
+    [sendOwner, sendBot, queue, session, taskId],
   );
   const onRetryInput = useCallback(
     (key: string) => {
-      if (canSend) queue?.retry(key);
+      if (sendOwner && liveOwner.current === sendOwner) queue?.retry(key);
     },
-    [canSend, queue],
+    [sendOwner, queue],
   );
   const onRetryAvailability = useCallback(() => {
     if (environmentId === null) return;
@@ -1101,6 +1137,7 @@ export function useMobileGoatBotSession(
       update(environmentId, {
         ...current,
         bot: null,
+        history: null,
         machine: retryGoatBotEnsure(current.machine),
       });
   }, [environmentId, homeKey, settingsSnapshot]);
