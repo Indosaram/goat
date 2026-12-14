@@ -606,9 +606,8 @@ it("recovers a temporarily unregistered machine without treating it as revoked",
       h.silent.add("1");
       network("NONE");
       yield* tick(4_000);
-      // A restart closes the parked socket before the registration becomes available again.
-      h.hosts.get("1")!.drop();
-      yield* settle;
+      expect(Option.isNone(yield* SubscriptionRef.get(h.session))).toBe(true);
+      expect(h.hosts.get("1")!.socket.readyState).toBe(3);
       pen.openSocket.mockRejectedValue(
         Object.assign(new Error("ERR_PEN_REFUSED: ERR_PEN_UNREGISTERED: restarting"), {
           code: "ERR_PEN_REFUSED",
@@ -737,14 +736,17 @@ it("retains the bot draft and history and reconciles a pending send without disp
       const retained = h.projection();
       h.silent.add("1");
       network("NONE");
-      yield* tick(4_000);
+      // The offline probe owns the last three seconds of the send. A silent socket must
+      // release its session and settle the command without waiting for a native close event.
+      yield* tick(2_999);
+      expect(queue.pendingInputs()).toMatchObject([{ state: "sending", clientKey: key }]);
+      expect(h.hosts.get("1")!.socket.readyState).toBe(1);
+      yield* tick(1);
       expect((yield* h.state).phase).toBe("offline");
+      expect(Option.isNone(yield* SubscriptionRef.get(h.session))).toBe(true);
+      expect(h.hosts.get("1")!.socket.readyState).toBe(3);
       expect(h.projection()).toBe(retained);
       expect(yield* render).toBe(draft);
-      // A parked socket still owns this attempt until the OS reports the loss.
-      expect(queue.pendingInputs()).toMatchObject([{ state: "sending", clientKey: key }]);
-      h.hosts.get("1")!.drop();
-      yield* settle;
       expect(queue.pendingInputs()).toMatchObject([{ state: "failed", clientKey: key }]);
       h.advanceLog(cuts[1]!);
       network("WIFI");
