@@ -161,3 +161,23 @@ it("says why when the host refuses a chat action", async () => {
   expect(alerts.calls.at(-1)?.title).toBe("Chats");
   expect(seen.chat).toBeNull();
 });
+
+it("ignores a late open across a host switch, even with matching bot and chat ids", async () => {
+  const tab = ThreadId.make("shared");
+  const a = { ...base, chatTabs: [{ threadId: tab }] };
+  const b = { ...a, environmentId: EnvironmentId.make("other") };
+  await show(a);
+  const result = Promise.withResolvers<{ threadId: ThreadId }>();
+  host.run.mockReturnValueOnce(result.promise);
+  await act(async () => seen.tabs!.open());
+  await show(b);
+  await act(async () => result.resolve({ threadId: tab }));
+  expect(seen.chat).toBeNull();
+  await show(a);
+  expect(seen.chat).toBeNull();
+  await act(async () => seen.tabs!.select(tab));
+  await show(b);
+  expect(seen.chat).toBeNull();
+  await show(a);
+  expect(seen.chat).toBe(tab);
+});

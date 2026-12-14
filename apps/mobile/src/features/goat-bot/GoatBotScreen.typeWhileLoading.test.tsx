@@ -15,7 +15,7 @@ vi.mock("./MobileBotChatSwitcher", async (importOriginal) => {
         : { chats: [chatTab.current], selected: chatTab.current, chatThreadId: chatTab.current, supported: true, canReopen: false, busy: false, select: () => {}, open: () => {}, close: () => {}, reopen: () => {} },
   };
 });
-import { composer, render, screenSession, setupComposer, typeInto } from "./goatBotScreenTestHarness";
+import { bot, list, composer, render, screenSession, setupComposer, typeInto } from "./goatBotScreenTestHarness";
 import { GoatBotScreen } from "./GoatBotScreen";
 
 it("keeps a connecting draft until the same destination is ready while Send stays disabled", async () => {
@@ -59,7 +59,62 @@ it("locks the editor on refusal and permission denial", async () => {
   } finally { await view.unmount(); setupComposer(); screenSession.refusedBy = null; }
 });
 
-it("keeps the editor locked through a reconnect once the draft has a destination, and the draft with it", async () => {
+it("keeps typing and selection in the confirmed chat through a warm reconnect without sending", async () => {
+  setupComposer();
+  screenSession.send.mockClear();
+  list.scrollToEnd.mockClear();
+  screenSession.rows = [bot];
+  screenSession.environmentId = "env";
+  screenSession.threadId = "a";
+  screenSession.sending = { environmentId: "env", threadId: "a" };
+  screenSession.availability = "ready";
+  const view = await render(<GoatBotScreen visible />);
+  const box = () => view.container.querySelector<HTMLInputElement>('[aria-label="Message GOAT Bot"]')!;
+  const send = () => view.container.querySelector<HTMLButtonElement>('button[aria-label="Send message"]')!;
+  try {
+    await typeInto(view.container, "작성 중");
+    const input = box();
+    const row = view.container.querySelector("[data-row]");
+    expect(row).not.toBeNull();
+    input.setSelectionRange(1, 2);
+    composer.canSend = false;
+    composer.canType = true;
+    screenSession.sending = null;
+    screenSession.availability = "connecting";
+    await view.rerender(<GoatBotScreen visible />);
+    expect(box()).toBe(input);
+    expect([input.selectionStart, input.selectionEnd]).toEqual([1, 2]);
+    expect(input.readOnly).toBe(false);
+    await typeInto(view.container, "작성 중입니다");
+    expect(send().disabled).toBe(true);
+    send().click();
+    screenSession.environmentId = "other";
+    await view.rerender(<GoatBotScreen visible />);
+    expect(box().readOnly).toBe(true);
+    screenSession.environmentId = "env";
+    screenSession.threadId = "older";
+    await view.rerender(<GoatBotScreen visible />);
+    expect(box().readOnly).toBe(true);
+    screenSession.threadId = "a";
+    screenSession.sending = { environmentId: "env", threadId: "a" };
+    screenSession.availability = "ready";
+    composer.canSend = true;
+    await view.rerender(<GoatBotScreen visible />);
+    expect(box()).toBe(input);
+    expect(input.value).toBe("작성 중입니다");
+    expect(send().disabled).toBe(false);
+    expect(view.container.querySelector("[data-row]")).toBe(row);
+    expect(list.scrollToEnd).not.toHaveBeenCalled();
+    expect(screenSession.send).not.toHaveBeenCalled();
+  } finally {
+    await view.unmount();
+    setupComposer();
+    screenSession.rows = [];
+    screenSession.sending = undefined;
+  }
+});
+
+it("keeps the editor locked when the destination disappears without a connecting state", async () => {
   setupComposer();
   screenSession.send.mockClear();
   screenSession.environmentId = "env";
@@ -69,8 +124,8 @@ it("keeps the editor locked through a reconnect once the draft has a destination
   const box = () => view.container.querySelector<HTMLInputElement>('[aria-label="Message GOAT Bot"]');
   try {
     await typeInto(view.container, "Draft for A");
-    // The session drops its destination while it reconnects: typing early is only for a draft with no destination yet,
-    // so a reconnect never lets new text start for a destination that could come back different.
+    // Missing send metadata alone does not establish that this is a warm reconnect.
+    screenSession.availability = "ready";
     composer.canSend = false;
     composer.canType = true;
     screenSession.sending = null;

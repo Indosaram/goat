@@ -1,6 +1,6 @@
 import "./useMobileGoatBotSession.testHarness";
 import type { BotProfile } from "@goat2/contracts";
-import { EnvironmentId } from "@goat2/contracts";
+import { EnvironmentId, ThreadId } from "@goat2/contracts";
 import { AsyncResult } from "effect/reactivity";
 import { afterEach, beforeEach, expect, it } from "vite-plus/test";
 import {
@@ -20,6 +20,34 @@ beforeEach(setupSession);
 afterEach(unmountSession);
 
 const hasTaskCard = () => view.session.rows.some((row) => row.kind === "task");
+
+it("keeps the confirmed history through a reconnect when the saved reference lags", async () => {
+  const a = EnvironmentId.make("lagging");
+  const saved = { ...bot(a), threadId: ThreadId.make("older") };
+  harness.botRef = saved;
+  harness.environments = [environment(a)];
+  await render();
+  expect(view.session.threadId).toBe("bot");
+  expect(view.session.canSend).toBe(true);
+  harness.itemReads.length = 0;
+  harness.environments = [{ ...environment(a, false), connecting: true }];
+  await render();
+  expect(view.session.sendThreadId).toBeNull();
+  expect(view.session.canType).toBe(true);
+  expect(view.session.onSend("waiting")).toBe(false);
+  expect(view.session.threadId).toBe("bot");
+  expect(harness.itemReads).not.toContain("older");
+  harness.environments = [environment(a)];
+  harness.permitted = false;
+  harness.sessionState = AsyncResult.initial(true);
+  await render();
+  expect(view.session.threadId).toBe("bot");
+  expect(view.session.canSend).toBe(false);
+  harness.botRef = { ...saved, threadId: ThreadId.make("another") };
+  await render();
+  expect(view.session.threadId).toBe("another");
+  await botSessions.disposeMobileGoatBotEnvironment(a);
+});
 
 it("says the conversation is loading only while its connected history has not arrived, never over rows or offline (UX-STATE-01)", async () => {
   const a = EnvironmentId.make("env");
