@@ -242,12 +242,15 @@ function transport() {
   pen.onSocketClose.mockImplementation(
     (id: string, close: (event: { code: number; reason: string; clean: boolean }) => void) => {
       const host = hosts.get(id)!;
-      const listener = () => close({ code: 1000, reason: "closed", clean: true });
+      const listener = (event: { code?: number; reason?: string }) =>
+        close({ code: event.code ?? 1006, reason: event.reason ?? "", clean: event.code === 1000 });
       host.socket.addEventListener("close", listener);
       return { remove: () => host.socket.removeEventListener("close", listener) };
     },
   );
-  pen.closeSocket.mockImplementation(async (id: string) => hosts.get(id)!.socket.close());
+  pen.closeSocket.mockImplementation(async (id: string, code: number, reason: string) =>
+    hosts.get(id)!.socket.close(code, reason),
+  );
   pen.sendText.mockImplementation(async (id: string, text: string) => {
     writes.push(JSON.parse(text));
     if (!silent.has(id)) hosts.get(id)!.socket.send(text);
@@ -286,6 +289,13 @@ const tick = (ms: number) =>
 
 const setup = Effect.gen(function* () {
   const link = transport();
+  // Registered first so this runs after supervisor and stream finalizers.
+  yield* Effect.addFinalizer(() => Effect.sync(() => {
+    for (const host of link.hosts.values()) {
+      expect(host.socket.readyState).toBe(3);
+      expect(host.listenerCount("message") + host.listenerCount("close")).toBe(0);
+    }
+  }));
   const driver = yield* Driver.make.pipe(
     Effect.provide(
       Layer.mergeAll(
@@ -571,6 +581,9 @@ it("blocks a removed phone on the next dial and reports the refusal to offline s
       }
       expect(h.wipeRevoked.mock.calls).toEqual([["machine"]]);
       network("WIFI");
+      app("background");
+      yield* tick(12_000);
+      app("active");
       yield* tick(60_000);
       expect(yield* h.state).toMatchObject({
         phase: "blocked",

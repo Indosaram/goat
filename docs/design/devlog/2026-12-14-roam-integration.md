@@ -48,3 +48,11 @@ At `11223476b6`, `apps/mobile/src/connection/roaming.integration.test.ts:194-374
 - Observed at `11223476b6`. Seven wake, tunnel and revocation test files passed 130 tests with two workers. Mobile typecheck and changed-file Oxlint passed. The integration test still exposed extra dials after explicit unlisting. The permission state reached the mobile presentation and the revocation handler deduplicated the wipe. The old supervisor treated a later path signal as a reason to redial. An additional test observed a second attempt after a replacement itself already reported unlisting.
 
 NOT RUN: iOS and Android builds, devices, production handoffs, energy measurements, cold process restart, release or CI. The parent owns on-device evidence, including the paired Release Hermes screenshot.
+
+## Refusal during handover
+
+The provisional lease input `175ca18f75` merged at `704f867c1a`. Its offline parking behavior is under review. The parent reported that a follow-up will remove parking. Treat these results as intermediate.
+
+Observed at `5889cf7d41`. Four of twelve coupled tests failed. A denied replacement retried on a fresh socket or left the supervisor showing offline. A direct upgrade that reported an explicit unlisting invoked the revocation wipe but left the relay marked connected. Inferred from `packages/client-runtime/src/connection/connectedLease.ts:329-362,374-388` and `supervisor.ts:1426-1431`: the monitor treated the refusal like any other failed dial, and the blocked supervisor accepted a path change as reason to retry.
+
+At `34a26dda6d` the lease monitor propagates a Pen server credential refusal from either kind of dial. While blocked by that refusal the supervisor ignores passive path and app wakeups but accepts connect, disconnect, retry or credential changes. A restarting host still uses transient backoff. All 12 coupled tests and the 50-file client-runtime selection (671 tests) passed. The mobile startup graph on iOS and Android, launch metrics, splash coordination and mobile connection tests passed 489 cases with the opt-in fleet measurement skipped. The speed branch was not in this run. The connectivity diff leaves startup entrypoints, App and feed UI untouched.
