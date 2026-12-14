@@ -195,6 +195,11 @@ function transport() {
     const host = makeHostDouble({
       command: () => undefined, // the command reached the peer, the acknowledgement never comes back
       subscriptions: {
+        // Answer every startup subscription. Leaving one unanswered arms the real stalled-request
+        // monitor, which would measure recovery traffic rather than idle work.
+        subscribe_fleet: [{ type: "fleet", snapshot: { machines: [] } }],
+        subscribe_settings: [{ type: "error", code: "not_available", message: "no settings" }],
+        subscribe_providers: [{ type: "providers", providers: [] }],
         subscribe_cards: [
           {
             type: "bot_changed",
@@ -428,6 +433,8 @@ it("resumes twice from the last applied cursor and never replays an unacknowledg
       );
       yield* h.waitFor(() => h.hosts.get("1")!.sent.some((frame) => frame.type === "send_input"));
       for (const [index, type] of ["CELLULAR", "WIFI"].entries()) {
+        // Each clean switch must recover in the first second. Rapid bursts are measured separately.
+        if (index > 0) yield* tick(10_000);
         const old = h.hosts.get(String(index + 1))!;
         h.silent.add(String(index + 1));
         h.advanceLog(cuts[index + 1]!);
@@ -608,6 +615,8 @@ it("keeps background idle work bounded during repeated path notifications", () =
         opens: pen.openSocket.mock.calls.length,
         writes: h.writes.length,
       });
+      const live = Option.getOrThrow(yield* SubscriptionRef.get(h.session));
+      expect(yield* live.awaitingReply!).toBe(false);
       const before = counters();
       for (let i = 0; i < 10; i++) {
         const wifi = i % 2 === 1;
@@ -728,3 +737,42 @@ it("retains the bot draft and history and reconciles a pending send without disp
       expect(clearDraft).not.toHaveBeenCalled();
     }),
   ));
+
+it("recovers a silent path after a suppressed burst even when native eviction stalls", () =>
+  run(Effect.gen(function* () {
+    const h = yield* setup;
+    for (let i = 0; i < 60; i++) {
+      const wifi = i % 2 === 1;
+      network(wifi ? "WIFI" : "CELLULAR");
+      os.path.emit({
+        summary: wifi ? "satisfied|wifi|wifi:en0,other:awdl0" : "satisfied|cellular|cellular:pdp_ip0",
+        satisfied: true,
+      });
+      yield* tick(400);
+    }
+    yield* tick(3_000);
+    const evictions = pen.evictPenTunnelSessions.mock.calls.length;
+    expect(evictions).toBeLessThanOrEqual(3);
+    expect(evictions).toBeGreaterThanOrEqual(2);
+    expect(pen.openSocket).toHaveBeenCalledTimes(1);
+    const eviction = Promise.withResolvers<number>();
+    pen.evictPenTunnelSessions.mockImplementationOnce(() => eviction.promise);
+    try {
+      h.silent.add("1");
+      h.advanceLog(cuts[1]!);
+      network("CELLULAR");
+      os.path.emit({ summary: "satisfied|cellular|cellular:pdp_ip0", satisfied: true });
+      yield* tick(499);
+      expect(pen.evictPenTunnelSessions).toHaveBeenCalledTimes(evictions + 1);
+      expect(pen.openSocket).toHaveBeenCalledTimes(1);
+      yield* tick(1);
+      yield* tick(500);
+      yield* h.waitFor(() => h.synced() === 2);
+      expect(h.hosts.get("2")!.sent.filter(f => f.type === "subscribe_thread"))
+        .toMatchObject([{ after: { epoch: "ep", seq: cuts[0] } }]);
+    } finally {
+      eviction.resolve(0);
+    }
+    yield* tick(3_000);
+    expect(pen.openSocket).toHaveBeenCalledTimes(2);
+  })));
