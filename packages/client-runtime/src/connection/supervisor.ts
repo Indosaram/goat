@@ -295,18 +295,21 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   );
   const adoptReplacement = (replacement: AdoptableReplacement) =>
     Ref.getAndSet(heldReplacement, Option.some(replacement)).pipe(Effect.flatMap(closeHeld));
+  /** A held replacement still rides a route this machine can use (a route removed meanwhile cannot be adopted). */
+  const heldRouteUsable = (held: AdoptableReplacement) =>
+    Ref.get(currentEntry).pipe(
+      Effect.map((latest) => {
+        const routeId = connectionRouteId(held.connection.prepared.target);
+        return usableRoutes(latest).some((route) => connectionRouteId(route.target) === routeId);
+      }),
+    );
   /** Moves a held replacement into the attempt scope, so the attempt owns its socket from now. */
   const takeReplacement = Effect.uninterruptible(
     Effect.gen(function* () {
       const held = yield* Ref.getAndSet(heldReplacement, Option.none());
       if (Option.isNone(held)) return undefined;
       const { connection, scope } = held.value;
-      const routeId = connectionRouteId(connection.prepared.target);
-      if (
-        !usableRoutes(yield* Ref.get(currentEntry)).some(
-          (route) => connectionRouteId(route.target) === routeId,
-        )
-      ) {
+      if (!(yield* heldRouteUsable(held.value))) {
         yield* Scope.close(scope, Exit.void);
         return undefined;
       }
@@ -406,6 +409,14 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     [SubscriptionRef.set(session, Option.none()), SubscriptionRef.set(prepared, Option.none())],
     { discard: true },
   );
+  /** Set by an attempt whose lease ended for a held replacement: that attempt leaves its session published. */
+  const handingOver = yield* Ref.make(false);
+  /** The connected state a parked lease (shown offline, socket kept) returns to when its socket answers again. */
+  let parkedState: SupervisorConnectionState | undefined;
+  const probeAnswerTimes = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
+  const clearLeaseUnlessHandingOver = Ref.getAndSet(handingOver, false).pipe(
+    Effect.flatMap((handing) => (handing ? Effect.void : clearLease)),
+  );
 
   const setState = Effect.fn("EnvironmentSupervisor.setState")(function* (
     next: SupervisorConnectionState,
@@ -489,8 +500,6 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   ) {
     const sequence = yield* Ref.get(attemptSequence);
     const terminalReports = new Map<string, DesktopSshPreparationProgress["outcome"]>();
-    const adopted = yield* takeReplacement;
-    if (adopted !== undefined) return adopted;
     return yield* driver.connect(
       yield* attemptEntry,
       (progress) =>
@@ -866,6 +875,31 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       return Option.isSome(yield* SubscriptionRef.get(session));
     }),
     adoptReplacement,
+    probeAnswerTimes,
+    // A parked lease shows offline (truthfully) and keeps its socket; the generation guard keeps a late call from a
+    // lease that already ended from touching its successor's state.
+    parkOffline: (lease) =>
+      Effect.gen(function* () {
+        const current = yield* SubscriptionRef.get(state);
+        if (current.phase !== "connected" || current.generation !== lease.generation) return;
+        parkedState = current;
+        yield* setState(offlineState(yield* Ref.get(intent), lease.generation, current.attempt, null));
+      }),
+    resumeParked: (lease) =>
+      Effect.gen(function* () {
+        const parkedAt = parkedState;
+        parkedState = undefined;
+        const current = yield* SubscriptionRef.get(state);
+        if (
+          parkedAt === undefined ||
+          parkedAt.generation !== lease.generation ||
+          current.phase !== "offline" ||
+          current.generation !== lease.generation ||
+          !(yield* Ref.get(intent)).desired
+        )
+          return;
+        yield* setState({ ...parkedAt, network: (yield* Ref.get(intent)).network });
+      }),
   });
 
   const runAttempt = Effect.fnUntraced(function* (
@@ -883,13 +917,22 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     }
     const ignoreOfflineState = yield* Ref.make(ignoreOffline);
     const attemptActive = yield* Ref.make(true);
-    const switchingTo = yield* Ref.get(preferredRouteId);
-    yield* SubscriptionRef.set(prepared, Option.none());
-    // Waiting for a setup slot is not setup time, so the clock starts after it.
-    yield* reportProgress(attempt, generation, lastFailure, attemptActive, { stage: "preparing" });
-    const slot = yield* (options?.establishmentSlot ?? admitAtOnce)(
-      waitForEstablishmentInterrupt(ignoreOfflineState, sequence),
-    );
+    // A replacement the last lease already authenticated (a resume race or an upgrade it won) takes over in place:
+    // the old session stays published until this one replaces it, with no "connecting" in between, no setup slot
+    // and no dial. One that cannot be adopted any more closed in takeReplacement; this attempt then dials.
+    const handover = yield* takeReplacement;
+    const switchingTo = handover === undefined ? yield* Ref.get(preferredRouteId) : Option.none<string>();
+    if (handover === undefined) {
+      yield* clearLease;
+      // Waiting for a setup slot is not setup time, so the clock starts after it.
+      yield* reportProgress(attempt, generation, lastFailure, attemptActive, { stage: "preparing" });
+    }
+    const slot =
+      handover === undefined
+        ? yield* (options?.establishmentSlot ?? admitAtOnce)(
+            waitForEstablishmentInterrupt(ignoreOfflineState, sequence),
+          )
+        : ({ _tag: "Admitted", release: Effect.void } as const);
     if (slot._tag === "Withdrawn") {
       return {
         _tag: "Interrupted",
@@ -923,7 +966,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         SETUP_HEADROOM * Math.max(0, ...(yield* Ref.get(setupSamples))),
       ),
     );
-    const establishment = yield* Effect.raceAllFirst([
+    const raceEstablishment = Effect.raceAllFirst([
       exitUnlessInterrupted(
         establishTracedConnection(
           attempt,
@@ -979,6 +1022,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         }
       }),
     ]).pipe(Effect.ensuring(slot.release));
+    const establishment: EstablishmentEvent =
+      handover === undefined
+        ? yield* raceEstablishment
+        : { _tag: "Completed", exit: Exit.succeed({ attemptSpan: Option.none<Tracer.Span>(), lease: handover }) };
 
     if (establishment._tag === "Interrupted") {
       return {
@@ -1093,14 +1140,17 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
 
     const progress = yield* Ref.get(establishmentProgress);
     const setup = progress.setup;
-    // Exclude the successful route's snapshot wait from future setup budgets.
-    const setupElapsedMs =
-      setup?.routeId === connectionRouteId(active.lease.prepared.target)
-        ? setup.elapsedMs
-        : Number((yield* Clock.monotonicTimeNanos) - progress.preparation.startedAt) / 1_000_000;
-    yield* Ref.update(setupSamples, (samples) =>
-      [...samples, setupElapsedMs].slice(-SETUP_SAMPLE_COUNT),
-    );
+    // A handover set nothing up, so it says nothing about setup time.
+    if (handover === undefined) {
+      // Exclude the successful route's snapshot wait from future setup budgets.
+      const setupElapsedMs =
+        setup?.routeId === connectionRouteId(active.lease.prepared.target)
+          ? setup.elapsedMs
+          : Number((yield* Clock.monotonicTimeNanos) - progress.preparation.startedAt) / 1_000_000;
+      yield* Ref.update(setupSamples, (samples) =>
+        [...samples, setupElapsedMs].slice(-SETUP_SAMPLE_COUNT),
+      );
+    }
     yield* Ref.set(wakeRetryUntil, 0n);
     const savedRoutes = yield* currentRoutes;
     const activeRouteId = connectionRouteId(active.lease.prepared.target);
@@ -1126,8 +1176,13 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       Effect.ensuring(Queue.clear(betterRouteChecks).pipe(Effect.asVoid)),
       Effect.forkScoped,
     );
-    yield* SubscriptionRef.set(prepared, Option.some(active.lease.prepared));
-    yield* SubscriptionRef.set(session, Option.some(active.lease.session));
+    // A handover already published this session while the previous socket was still open; publishing it again
+    // would restart every subscription on it.
+    const published = yield* SubscriptionRef.get(session);
+    if (Option.isNone(published) || published.value !== active.lease.session) {
+      yield* SubscriptionRef.set(prepared, Option.some(active.lease.prepared));
+      yield* SubscriptionRef.set(session, Option.some(active.lease.session));
+    }
     if (options?.learnRoutes !== undefined) {
       yield* learnRoutesFrom(options.learnRoutes, connectedLease).pipe(Effect.forkScoped);
     }
@@ -1168,6 +1223,21 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     ).pipe(exitUnlessInterrupted);
     const connectedForMs = (yield* Clock.currentTimeMillis) - connectedAt;
     if (Exit.isSuccess(connectedExit)) {
+      // The lease ended for a replacement it authenticated (a resume race or an upgrade won). While this lease's
+      // socket is still open, publish the replacement in its place: subscribers switch straight to it and can still
+      // unsubscribe over the old wire, which closes right after with this attempt's scope. The next attempt adopts it
+      // without a dial; a connection no longer wanted, a suspension or a route gone meanwhile takes the clear path.
+      const held = connectedExit.value ? yield* Ref.get(heldReplacement) : Option.none<AdoptableReplacement>();
+      if (
+        Option.isSome(held) &&
+        (yield* Ref.get(intent)).desired &&
+        !(yield* Ref.get(suspended)) &&
+        (yield* heldRouteUsable(held.value))
+      ) {
+        yield* SubscriptionRef.set(prepared, Option.some(held.value.connection.prepared));
+        yield* SubscriptionRef.set(session, Option.some(held.value.connection.session));
+        yield* Ref.set(handingOver, true);
+      }
       return {
         _tag: "Interrupted",
         established: true,
@@ -1197,7 +1267,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       );
     }
     return outcome;
-  }, Effect.ensuring(clearLease));
+  }, Effect.ensuring(clearLeaseUnlessHandingOver));
 
   const waitForRetrySignal = Effect.fnUntraced(function* (delayMs: number) {
     // @effect-diagnostics-next-line raceFirstWithSleepToTimeout:off - the sleep is the retry delay, not a timeout around the signal loop
