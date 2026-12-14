@@ -15,7 +15,7 @@ work stay visible while reconnecting), #6027 (opt-in Rust Pen transport, same JS
 resume race and upgrade probe are GOAT 2 additions.
 
 ## Method: deterministic roam simulator (red baseline)
-`roamSimulation.testkit.ts` drives the real `EnvironmentSupervisor` and lease monitor with the fake Pen driver on
+`roamSimulation.test.ts` (the simulator lives inside the test file) drives the real `EnvironmentSupervisor` and lease monitor with the fake Pen driver on
 TestClock. A socket lives on an interface: one on a Wi-Fi the phone left is dead (silent, no close until a 90 s silence
 watchdog), one on cellular keeps working after the phone joins Wi-Fi, a 1-6 s blip on the same network keeps its
 sockets. Wi-Fi sessions are direct (250 ms dial, 40 ms RTT), cellular ones relay (900 ms dial, 220 ms RTT); a streamed
@@ -44,7 +44,7 @@ Baseline at 75f3f89691 (seeds 1-4):
 | L1 | P1 | `supervisor.ts:1169,1235`, `connectedLease.ts:742,595` | Every swap to a held replacement (resume race "replaced", upgrade "upgraded") ends the attempt through `ensuring(clearLease)`: the session goes to none (every thread/shell/config stream switches to empty, initial config reads none) and the next attempt reports "connecting" before it adopts the already-authenticated socket; it also queues for an establishment slot (`supervisor.ts:890`) behind other machines' cold dials. Proven: 24-31 handover drops per script. |
 | L2 | P1 | `connectedLease.ts:705-721` | A network signal during a network-started wake race kills its replacement dial and starts over: NetworkChanged online then the network-changed wakeup of the same move (mobile sends it after eviction, <= 500 ms + forget), or a duplicate path event, each throw away a dial and delay recovery by its elapsed time. |
 | L3 | P2 | `connectedLease.ts:213-217` | A working socket whose probe reply takes over 150 ms (relay RTT, reply queued behind a streamed answer) gets a replacement dialed beside it on every wake; when the dial wins, a working session is swapped. 35-42 per script. |
-| L4 | P3 | `connectedLease.ts:569-577` | A blip over 3 s ends a lease whose socket would survive (offline probe parks). Truthful by design (W4-2); recorded, unchanged. |
+| L4 | P2 | `connectedLease.ts:569-577` | An offline spell over 3 s ends a lease whose socket would survive (the W4-2 offline probe). Truthful by design. Tried and dropped after C review round 1 (see Decisions); unchanged. |
 
 | L5 | P2 | `connectedLease.ts:213-217` (fixed 150 ms grace) | Found while measuring: an idle relay socket answering in 220 ms can never answer inside the grace, so every wake dials a replacement beside it (the simulator's 27-52 replacements beside a working socket after L1-L4 were almost all this). |
 | L6 | P3 | `connectedLease.ts:733-736` | A return to the foreground restarts the upgrade schedule even after a probe on the same path already landed on a relay again. |
@@ -67,11 +67,8 @@ Baseline at 75f3f89691 (seeds 1-4):
 4. L5 learned grace: twice the last wake-probe answer time on the same path kind (direct, relay), kept by the
    supervisor across leases, between 150 ms and `RESUME_PROBE_GRACE_MAX_MS` (1 s). GOAT 1 waited an RTT-based
    quiet period before switching (v1 `connectedLease.ts:88-104` @ origin/dev bd37d35b33).
-5. L4 parking: the offline probe going silent while the device reports offline shows "offline" at once (truthful)
-   but keeps the socket. The network's return races it like any wake (an answer resumes "connected" with the same
-   session; silence dials a replacement beside it, handed over in place). Its close (a revocation, the silence
-   watchdog) still ends the lease with the close's own failure. Retry on a parked lease dials at once; disconnect
-   ends it.
+5. L4: tried as "parking" (show offline, keep the socket, resume it on the network's return) and dropped after C
+   review round 1; the lease ends at the 3 s offline probe as on goat2.
 6. L6: a foreground return does not restart the upgrade schedule once a probe on this path landed on a relay again;
    a path event or a direct candidate does.
 7. Simulator accounting per the A review: per-socket release, a probe reply needs the socket alive when it lands,
@@ -85,11 +82,25 @@ Baseline at 75f3f89691 (seeds 1-4):
   still open (it closes at the same instant). `leaseRecovery.test.ts` pinned the old order (released before
   published); it now pins old -> new with no none in between. The real-session E2E showed why: with the old socket
   closed first, the thread stream lost its transport before the new session appeared.
-- L4 is a contract change: "offline" can now hold a published session (the parked one). Consumers already saw a
-  session while the device was offline for the 3 s before W4-2 parked; requests sent on it are delivered if the
-  socket survives and fail as lost transport (resent on the next session) if it does not. Session-generation
-  counters count only "connected", so a resumed parked lease does not bump them. Four W4-2 tests that pinned "no
-  socket while offline" now pin "offline shown within 3 s, at most the parked socket kept, nothing dials".
+- L4 parking was dropped. It made every avoidable reconnect go away in the simulator, but it needs consumers outside
+  this lane to change first: `operations/dispatch.ts:94-125` checks the same session once, 5 s after a lost
+  reply, and otherwise waits only for a different session, so a command lost while parked waited up to its 10 minute
+  bound when the same socket resumed (Astra C P1-4); and a parked lease swallowed the `application-active-long`
+  override that dials past a stale offline report (Astra C P1-3, Neon C P1-3), and a parked socket's later close
+  showed connecting or backoff while offline (Neon C P1-4). The 16 avoidable reconnects left in the simulator are all
+  of this kind. A follow-up that wants them needs dispatch and resend to recover on the same session after "offline",
+  then parking can return with the long-resume override.
+- A held replacement is adopted only through a committed handover: every other end of an attempt closes it (before,
+  a replacement handed over as the old session's close won, or as the host revoked the pairing, stayed open behind a
+  blocked or backoff state and was adopted later). A candidate's close is watched from the moment it authenticates;
+  one that closed is never confirmed, handed over, published or adopted.
+- Confirmation against path events: a replacement dialed before a later path event must answer a probe sent after
+  the newest event; a further event during that probe needs another answer, all within one cutover from the first
+  confirmation, and the generation is checked again inside the uninterruptible handover.
+- The restart deadline is a timer fiber joined by the monitor loop (no queue token to go stale or be lost), and each
+  race or upgrade carries a hand-off flag set inside its uninterruptible handover, so stopping it right after the
+  handover still ends the lease (Neon C P1-1/P1-2).
+- An upgrade whose path reads unknown counts as a failed probe, not as relay confirmed (L6 only reacts to a relay).
 - L2 trades the immediate restart on a duplicate path event (which threw the dial away) for a restart at most the
   cutover later when the dial really hangs.
 - L5 slows a dead socket's replacement on a slow path: the dial starts at twice the last answer time (at most 1 s)
@@ -103,20 +114,19 @@ each, 55 episodes):
 
 | metric | base s1/s2/s3/s4 | branch s1/s2/s3/s4 | total base -> branch |
 |---|---|---|---|
-| avoidable reconnects | 34/33/30/33 | 0/0/0/0 | 130 -> 0 |
-| session gaps (all subscriptions torn down) | 34/33/30/33 | 0/0/0/0 | 130 -> 0 |
+| avoidable reconnects | 34/33/30/33 | 4/8/4/0 | 130 -> 16 (8.1x) |
+| of those, with the network up | 20/17/15/19 | 0/0/0/0 | 71 -> 0 |
+| of those, after an offline spell over 3 s | 14/16/15/14 | 4/8/4/0 | 59 -> 16 |
+| session gaps (all subscriptions torn down) | 34/33/30/33 | 6/9/6/2 | 130 -> 23 |
 | zero-length status drops | 28/24/24/31 | 0/0/0/0 | 107 -> 0 |
-| visible interruptions (online) / ms | 6/9/6/2, 7800 ms | 4/7/5/2, 5200 ms | 23 -> 18 |
-| sockets dialed | 83/84/84/90 | 39/38/32/47 | 341 -> 156 |
-| dials that never carried the session | 48/50/53/56 | 20/18/9/31 | 207 -> 78 |
-| replacements beside a working socket | 42/35/37/39 | 2/1/0/2 | 153 -> 5 |
-| upgrade dials landing on a relay again | 6/8/4/12 | 18/16/9/28 | 30 -> 71 |
-| recovery p95 (ms) | 2196/2117/2402/2582 | 1950/1541/1700/2420 | each lower |
-| recovery p50 (ms) | 1250/1491/1319/1298 | 1480/1480/1480/1270 | +230 ms worst |
-| "connected" over a dead socket (ms) | 132600 total | 97600 total | lower |
-
-The remaining visible interruptions are offline spells longer than 3 s: "offline" is shown (truthful) and stays until
-the parked socket answers after the network returns.
+| visible interruptions (online) / ms | 6/9/6/2, 7800 ms | 6/9/6/2, 7800 ms | same (offline spells) |
+| sockets dialed | 83/84/84/90 | 43/44/35/49 | 341 -> 171 |
+| dials that never carried the session | 48/50/53/56 | 18/16/8/29 | 207 -> 71 |
+| replacements beside a working socket | 42/35/37/39 | 2/1/0/3 | 153 -> 6 |
+| upgrade dials landing on a relay again | 6/8/4/12 | 16/14/8/25 | 30 -> 63 |
+| recovery p95 (ms) | 2196/2117/2402/2582 | 2135/1990/1700/2420 | each lower |
+| recovery p50 (ms) | 1250/1491/1319/1298 | 1542/1480/1480/1299 | +292 ms worst |
+| "connected" over a dead socket (ms) | 132600 total | 105800 total | lower |
 
 `goat2/resumeRaceE2e.test.ts` (real driver, Pen session and wire over the host double; 20 cycles of 5 healthy
 network-changed notices then one silent drop with 2 new messages, requested by the coordinating thread):
@@ -131,9 +141,13 @@ network-changed notices then one silent drop with 2 new messages, requested by t
 | messages received / lost / repeated | 40 / 0 / 0 | 40 / 0 / 0 |
 | each resubscription after epoch ep-1 and the last seen seq | yes | yes |
 
-RED at base: `roamLease.test.ts` 12 of 16 fail (the 4 that pass at base are guards: disconnect during a dial, a
-truly gone host, frames without a reply still dial, retry and disconnect while parked), the simulator bound fails
-("expected 130 to be less than or equal to 13"), and the E2E fails on transient status and session gaps.
+RED: `roamLease.test.ts` 13 of 18 fail at base 75f3f89691, and 3 (closed replacement, closed upgrade before its
+first idle check, third path event during confirmation) fail at the round-1 head 175ca18f75. The guards that pass at
+base: disconnect during a dial, a truly gone host, frames without a reply still dial, a revoked old session leaves no
+socket while blocked, and the interrupt-at-handover sweep (an offline signal at every millisecond 440-460 ms: never
+more than two sockets, one session after recovery; TestClock does not reach the window inside the uninterruptible
+handover, so the hand-off flag fix rests on reading the code). The simulator bound fails at base ("expected 130 to be
+less than or equal to 13"); the E2E fails at base on transient status and session gaps.
 
 (gates: filled in below)
 
@@ -145,3 +159,11 @@ truly gone host, frames without a reply still dial, retry and disconnect while p
   reconnects, fix recovery and lifetime accounting, slot contention case, real hard failures (revoked, gone host,
   disconnect). It also checked the consumers: durable subscriptions switch on session identity
   (`rpc/client.ts:531-545`), registry eviction waits for none on disconnect (`registry.ts:1304-1314`).
+- C round 1 on 175ca18f75: Codex `gpt-6.3-astra` high BLOCK (P1: third path event during the confirmation
+  probe; closed or orphaned candidate published or held; parking loses the long-resume override; parking strands a
+  lost command up to 10 min via dispatch's one-shot same-session check), Antigravity `gemini-4-neon` high BLOCK
+  (P1: a race or upgrade stopped right after its uninterruptible handover loses the "handed over" result and can open
+  a third socket; the restart notice queue can go stale or be lost in raceAllFirst; the two parking P1s). All fixed
+  or removed in 0f47b53b0c (Decisions). P2s taken: restart ownership (timer fiber), unknown upgrade path, simulator
+  bounds on visible interruptions and the offline split. P2 recorded: the simulator drops every reply after a socket
+  dies, so queued replies across path changes are covered by focused tests, not by the simulator.
