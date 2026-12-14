@@ -30,69 +30,67 @@ stranded, and battery and the recovery tail are proven no worse. Explicit revoca
   candidate resets it).
 
 ## Decisions
-- V1 retained (pending review). What consumers see while the device is offline is exactly goat2's: phase offline, no
-  session (`currentSession` fails "not connected" at once, subscriptions pause, no request reaches the silent
-  socket), so the rejected L4 hazard of requests stranded on a published silent socket cannot occur. The socket stays in
-  its lease (one socket, within the cap); the 3 s check, the 90 s silence watchdog and every close still apply. When the
-  network returns, the wake race probes it: an answer republishes the same session (session first, then the connected
-  state of the same generation); silence past the grace dials a replacement beside it, handed over as on the reviewed
-  head, and "connected" is never shown for the kept socket before it answered. Retry and `application-active-long`
-  while kept end the lease with a reset, so the supervisor dials past a stale offline report as goat2 does. A kept
-  socket's close while offline goes to offline with no connecting state between (the failed-probe branch now skips
-  "connecting" while the device reports offline; that branch only ran a zero-length flash there before). Only Pen
-  targets keep a socket; others end the lease as before. `parkOffline` reports whether it kept the lease, so the
-  monitor never believes it is kept when the supervisor's guard declined.
-- `dispatch.ts`: after the 5 s grace the pinned session counts as soon as it is published and connected again (merged
-  session and state changes), instead of one check at 5 s. The resend is the same command (same commandId; the host
-  replays an accepted commandId from its receipt), still capped at 2 resends and the 10 minute bound, and a different
-  session or available/blocked ends the wait as before. `resendAfterSocketLoss.ts` is unchanged: it only follows
-  a transport loss, after which the same session cannot come back.
-- V2 rejected: no change in any simulator metric (new relay leases nearly always start after a path event, so the
-  remembered count never matches); reverted.
-- Upgrade work examined, not changed: 94 of the 98 upgrade dials over the four scripts are the 2 s probe after a
-  network-changed wakeup on a relay lease the race kept (54 on Wi-Fi, 40 on cellular). That is Part 8 TS-4 (a path
-  change can open a direct route); client-runtime cannot tell cellular noise from a move that opened one. The platform
-  knows the interface type; a saving belongs to `apps/mobile`'s path events (sibling lane).
-- The 18 visible interruptions left are real offline spells: offline is shown while the device is offline, and for
-  the probe round trip after the network returns (about 290 ms each, 5200 ms in total). Showing connected before the
-  socket answers would be false.
+- V1 REJECTED after independent review and a paired measurement, and reverted (27ec4c5d87). Kept here for the record:
+  a Pen lease whose socket went silent while offline published no session and showed offline but kept the socket; an
+  answer after the network returned republished the same session; `dispatch.ts` watched for that session after
+  its grace. It removed every avoidable reconnect in the roam scripts (16 -> 0) and 23 full dials, but:
+  1. Recovery tail: in long offline spells where the socket died (new paired scenario, below) the kept socket first
+     has to stay silent through the wake grace before a replacement dials, while an ended lease dials at once on the
+     return: recovery p95 900 ms -> 1480-1840 ms, p50 250-900 -> 830-1270 ms, online-degraded 92.0 s -> 100.6 s,
+     upgrade dials 2 -> 42. It fails the "recovery tail no worse" bar.
+  2. Ambiguous results (Astra C P1): a command still waiting for its reply when the lease was kept outlived
+     dispatch's 60 s timeout instead of failing as "result unknown" when the lease ended (`goat2/wire.ts`), and the
+     mobile outbox treats that timeout as retryable (`apps/mobile/src/state/thread-outbox-model.ts`).
+  3. A queued pre-move answer republished the kept session before the latest path was confirmed, and publication
+     did not check suspension (Astra C P1).
+  4. Consumers keyed on a new session never heard of the return (`state/environmentConnections.ts` session
+     generation, failed thread visits, mobile list retries) and registry eviction saw "no session" before the kept
+     socket was released (Astra C P2s); fixing those needs files outside this lane.
+  A follow-up that wants the saving would need: parking declined while any unary request waits for a reply, a
+  replacement dialed at once beside the kept socket on the network's return (so a dead socket recovers as fast as an
+  ended lease's dial), a fresh session identity on republication (so reconnect listeners fire), and eviction waiting
+  for the release. Each is a separate contract change; none is proven here.
+- V2 REJECTED: remembering a relay-confirmed upgrade across leases changed no simulator metric (new relay leases nearly
+  always start after a path event, so the remembered count never matches); reverted before commit.
+- V3 RETAINED (8ac963e02f): a socket that closed under the 3 s offline check, with the device still reporting
+  offline, published "connecting" for an instant before "offline" (`supervisor.ts` failed-probe branch). It now
+  skips "connecting" while the device reports offline; the next loop shows offline and dials only once the network
+  returns, as before. No change to dials, probes, timers or recovery (both simulator scenarios identical). Primary
+  targets never report offline, so they are unchanged.
+- Upgrade work examined, not changed: 94 of 98 upgrade dials in the roam scripts are the 2 s probe after a
+  network-changed wakeup on a relay lease the race kept (54 on Wi-Fi, 40 on cellular): Part 8 TS-4. Client-runtime
+  cannot tell cellular noise from a move that opened a direct route; the platform knows the interface type
+  (`apps/mobile/src/connection`, sibling lane).
+- The 23 visible interruptions on the roam scripts are real offline spells of over 3 s: offline is shown while the
+  device is offline and until the new socket is up; no candidate here shortened them without the costs above.
+- Recorded, not changed: a socket closed with a retry delay (for example over the socket cap) while the device is
+  offline shows backoff rather than offline; showing offline there would drop the host's retry deadline.
 
 ## Verification Proofs
-Simulator (same scripts and classification), reviewed head 41fa0c973c vs 12c6993f23, seeds 1-4:
+Paired long-offline scenario (`roamSimulation.test.ts` "long offline spells", printed; 40 spells of 3.5-8 s per
+seed, half killing the socket, half moving networks), seeds 1-4:
 
-| metric | 41fa0c973c | 12c6993f23 | total |
-|---|---|---|---|
-| avoidable reconnects (base 75f3f89691: 130) | 4/8/4/0 | 0/0/0/0 | 16 -> 0 |
-| of those after an offline report | 4/8/4/0 | 0/0/0/0 | 16 -> 0 |
-| sockets dialed (base 341) | 43/44/35/49 | 39/38/32/47 | 171 -> 156 |
-| full dials | 7/10/7/3 | 1/1/1/1 | 27 -> 4 |
-| dials that never carried the session | 18/16/8/29 | 20/18/9/31 | 71 -> 78 |
-| upgrade dials landing on a relay again | 16/14/8/25 | 18/16/9/28 | 63 -> 71 |
-| session gaps (no session while offline, truthful) | 6/9/6/2 | 6/9/6/2 | 23 -> 23 |
-| visible interruptions / online-degraded ms | 6/9/6/2, 7800 | 4/7/5/2, 5200 | 23 -> 18 |
-| recovery p50 (ms) | 1542/1480/1480/1299 | 1480/1480/1480/1270 | no seed slower |
-| recovery p95 (ms) | 2135/1990/1700/2420 | 1950/1990/1700/2420 | no seed slower |
-| "connected" over a dead socket (ms) | 105800 | 98200 | lower |
+| metric | 41fa0c973c (= retained head) | V1 (rejected) |
+|---|---|---|
+| sockets dialed | 42/42/42/43 | 31/33/36/32 |
+| upgrade dials | 0/0/1/1 | 7/13/9/13 |
+| avoidable reconnects | 19/23/15/24 | 0/0/0/0 |
+| visible interruptions / online-degraded ms | 40 each, 92000 total | 36/35/38/36, 100600 total |
+| recovery p50 (ms) | 250/250/250/900 | 830/1190/830/1270 |
+| recovery p95 (ms) | 900/900/900/900 | 1480/1520/1520/1840 |
 
-Unused dials rise by 7 (upgrade probes on leases that now survive a spell), total dials fall by 15 and full dials
-(handshake plus every subscription) by 23.
+The roam scripts (`roamSimulation.test.ts` bound, baseline 75f3f89691) are unchanged by V3: 16 avoidable
+reconnects, 171 dials, 23 visible interruptions, p95 2135/1990/1700/2420 ms, as on 41fa0c973c.
 
-RED at 41fa0c973c, GREEN at 12c6993f23: `roamLease.test.ts` "shows offline with no session, then the same session
-again when its socket answers, with no dial", "a kept socket that stays silent after the return is replaced, never
-shown connected", "a kept socket the host closes as revoked is blocked" (at 41fa0c973c no socket was kept, so there is
-nothing to revoke: it stays offline; revocation handling itself is unchanged); `dispatch.socketLoss.test.ts` "resends
-a lost message once on the same session when it comes back connected after an offline spell" (times out at
-41fa0c973c: the one check at 5 s passed); `goat2/resumeRaceE2e.test.ts` "5 offline spells the socket survives"
-(real Pen session over the host double, frames sent while offline land on return: same socket, one open, cursor
-resume each spell, every message once and in order); the simulator bound. Guards that pass at both: long return past
-a stale offline report dials at once, retry while kept dials at once, a kept socket closing while offline shows no
-connecting or backoff, disconnect while kept leaves nothing. The four W4-2 tests in `leaseRecovery.test.ts` keep
-"offline within 3 s, no session, nothing dialed while offline" and now allow the one kept socket.
+V3: `roamLease.test.ts` "shows offline, never connecting or backoff, when it closes N ms into the offline report"
+fails at 41fa0c973c for 0, 1000 and 2999 ms ("expected [ 'connecting:1' ] to deeply equal []") and passes at the
+retained head; the 5000 ms case (the lease already ended) passes at both.
 
-Gates on 12c6993f23: `packages/client-runtime` 414 files / 4850 tests passed; `apps/mobile` src/connection 45 files /
-405 passed, 1 skipped; `pnpm -r typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets` exit 0;
-check-discipline (from 41fa0c973c) 0 findings.
-NOT RUN: a device or a real network toggle; the Release Hermes proof (no `apps/mobile` file changed); PR CI (no PR).
+(gates: below)
 
 ## Review
 (filled in as the work moves)
+- C round 1 on 4192e3eaa7 (V1), Codex `gpt-6.3-astra` high: BLOCK, P1s as listed under V1 (stale answer republished,
+  outstanding command outliving its timeout, recovery tail unmeasured for dead parked sockets), P2s (session
+  generation, registry eviction, backoff while offline). Disposition: V1 rejected and reverted; the paired measurement
+  it asked for confirmed the recovery-tail regression.
