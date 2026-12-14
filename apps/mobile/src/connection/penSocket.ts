@@ -689,20 +689,42 @@ export class PenSocket implements Socket.WebSocketLike {
     lease.touch();
   }
 
+  private earliestSurvivingLiveOpenedAtMs(): number | null {
+    if (this.options.purpose === "pairing") return null;
+    const live = liveMachineSockets.get(this.options.nodeId);
+    if (live === undefined || live.size === 0) return null;
+    let earliest: number | null = null;
+    for (const other of live) {
+      if (other === this || other.openedAtMs === null) continue;
+      if (earliest === null || other.openedAtMs < earliest) {
+        earliest = other.openedAtMs;
+      }
+    }
+    return earliest;
+  }
+
   private fail(error: unknown): void {
     if (this.readyState === 3) return;
     this.failure ??= error;
     if (isPenOverCapError(error)) {
       this.recordOverCap();
     }
-    if (this.options.preferDirect === true && this.socketId === undefined) {
-      // An upgrade dial that never opened is optional work beside a live session: it leaves the node's backoff alone.
+    const survivingOpenedAt = this.earliestSurvivingLiveOpenedAtMs();
+    if (
+      (this.options.preferDirect === true && this.socketId === undefined) ||
+      (this.options.racing === true && this.socketId === undefined && survivingOpenedAt !== null)
+    ) {
+      // An upgrade or racing dial that never opened beside a live session leaves the node's backoff alone.
       this.backoffDisconnected = true;
     }
     if (!this.backoffDisconnected) {
       this.backoffDisconnected = true;
       this.backoff.onDisconnected(this.options.now?.());
       this.lastReconnectDelayMs = this.computeReconnectDelayMs();
+      if (survivingOpenedAt !== null) {
+        // The prior primary failed while a winning racing/upgrade socket is already open: restore its healthy-uptime start.
+        this.backoff.onConnected(survivingOpenedAt);
+      }
     }
     this.dispatch("error", Object.assign(new Error(String(error)), { type: "error" }));
     this.finish(1006, "", false);
@@ -719,16 +741,7 @@ export class PenSocket implements Socket.WebSocketLike {
     this.clientCoreSession = null;
     this.zstdMode = "off";
     this.recordClosedPath(code);
-    const survivingSockets =
-      this.options.purpose !== "pairing" ? liveMachineSockets.get(this.options.nodeId) : undefined;
-    let earliestSurvivingOpenedAtMs: number | null = null;
-    if (survivingSockets !== undefined && survivingSockets.size > 0) {
-      for (const other of survivingSockets) {
-        if (other.openedAtMs !== null && (earliestSurvivingOpenedAtMs === null || other.openedAtMs < earliestSurvivingOpenedAtMs)) {
-          earliestSurvivingOpenedAtMs = other.openedAtMs;
-        }
-      }
-    }
+    const earliestSurvivingOpenedAtMs = this.earliestSurvivingLiveOpenedAtMs();
     const skipBackoffForLosingExtra =
       earliestSurvivingOpenedAtMs !== null &&
       (this.options.preferDirect === true ||

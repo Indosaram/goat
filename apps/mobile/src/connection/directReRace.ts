@@ -114,7 +114,7 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): MobileDir
   let pendingTransportChange = false;
   let seeded = false;
   let lastRunSnapshot: ExecutedRunSnapshot | null = null;
-  let lastObservedSignature: string | null = null;
+  let lastObservedBaseSignature: string | null = null;
   let cooledRecoverySeq = 0;
   const urgentRunTimes: number[] = [];
   const activeTimers = new Set<unknown>();
@@ -168,6 +168,16 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): MobileDir
     return true;
   };
 
+  const withRecoveryEpoch = (baseSignature: string): string =>
+    cooledRecoverySeq > 0 ? `${baseSignature}|r:${cooledRecoverySeq}` : baseSignature;
+
+  const satisfiedFromSummary = (summary: string | null): boolean | null => {
+    if (summary === null) return null;
+    if (summary.startsWith("satisfied|")) return true;
+    if (summary.startsWith("unsatisfied|")) return false;
+    return null;
+  };
+
   const recordOfflineFast = () => {
     seq += 1;
     sawOfflineSinceLastRun = true;
@@ -175,14 +185,14 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): MobileDir
     urgentPending = false;
     urgentTransportPending = false;
     const canonicalSummary = canonicalizeNetworkPathSummary(nativeSummary ?? lastSummary);
-    const offlineSignature = [
+    const offlineBaseSignature = [
       lastNetwork?.type ?? "unknown",
       "false",
       canonicalSummary ?? "",
       `tailnet:${String(lastTailnet)}`,
     ].join("|");
-    lastObservedSignature = offlineSignature;
-    race.observe(offlineSignature, { offline: true });
+    lastObservedBaseSignature = offlineBaseSignature;
+    race.observe(withRecoveryEpoch(offlineBaseSignature), { offline: true });
   };
 
   const refresh = (options?: {
@@ -199,10 +209,18 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): MobileDir
       seq += 1;
       return;
     }
-    // Offline fast-path: zero native IPC calls while the event already reported offline.
+    // Offline fast-path: zero native IPC calls while an event directly reports offline.
+    // On foreground/syncBaseline (`forceSummaryRead: true`) or live online state, always re-read
+    // so a stale nativeSatisfied=false from before/during background can never block recovery.
+    const forceSummaryRead =
+      options?.forceSummaryRead === true ||
+      (options?.liveNetworkState?.isConnected === true && nativeSatisfied === false);
+    if (options?.liveNetworkState?.isConnected === true && nativeSatisfied === false) {
+      nativeSatisfied = null;
+    }
     if (
       options?.liveNetworkState?.isConnected === false ||
-      (options?.liveNetworkState === undefined && nativeSatisfied === false)
+      (options?.liveNetworkState === undefined && !forceSummaryRead && nativeSatisfied === false)
     ) {
       recordOfflineFast();
       return;
@@ -211,7 +229,7 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): MobileDir
     const myNetworkSeq = networkEventSeq;
     const myNativePathSeq = nativePathSeq;
     const suppliedLiveNetwork = options?.liveNetworkState !== undefined;
-    const readSummaryFromNative = options?.forceSummaryRead === true || nativeSummary === null;
+    const readSummaryFromNative = forceSummaryRead || nativeSummary === null;
     void (async () => {
       const [networkRead, tailnetRead, summaryRead] = await Promise.all([
         suppliedLiveNetwork
@@ -239,6 +257,17 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): MobileDir
       const rawSummary = summaryUpdated
         ? (lastSummary = summaryRead as string | null)
         : (nativeSummary ?? lastSummary);
+      if (summaryUpdated && readSummaryFromNative) {
+        // Keep nativeSummary and nativeSatisfied in sync with the fresh forced read so later non-forced
+        // events do not revert to stale pre-foreground values or stay stuck on stale nativeSatisfied=false.
+        nativeSummary = rawSummary;
+        const derivedSatisfied = satisfiedFromSummary(rawSummary);
+        if (derivedSatisfied !== null) {
+          nativeSatisfied = derivedSatisfied;
+        } else if (networkFresh && network?.isConnected === true && nativeSatisfied === false) {
+          nativeSatisfied = null;
+        }
+      }
       const canonicalSummary = canonicalizeNetworkPathSummary(rawSummary);
       // A stale network answer must not outvote the native monitor's newer event about connectivity.
       const connected = networkFresh || nativeSatisfied === null ? network?.isConnected : nativeSatisfied;
@@ -264,8 +293,8 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): MobileDir
         pendingTransportChange = true;
         urgentPending = false;
         urgentTransportPending = false;
-        lastObservedSignature = baseSignature;
-        race.observe(baseSignature, { offline: true });
+        lastObservedBaseSignature = baseSignature;
+        race.observe(withRecoveryEpoch(baseSignature), { offline: true });
         return;
       }
 
@@ -276,8 +305,8 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): MobileDir
         sawOfflineSinceLastRun = false;
         urgentPending = false;
         urgentTransportPending = false;
-        lastObservedSignature = baseSignature;
-        race.observe(baseSignature, { offline: false, urgent: false });
+        lastObservedBaseSignature = baseSignature;
+        race.observe(withRecoveryEpoch(baseSignature), { offline: false, urgent: false });
         return;
       }
 
@@ -289,8 +318,8 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): MobileDir
       if (!seeded && !urgentRequested) {
         seeded = true;
         lastRunSnapshot = currentSnapshot;
-        lastObservedSignature = baseSignature;
-        race.observe(baseSignature, { offline: false, urgent: false });
+        lastObservedBaseSignature = baseSignature;
+        race.observe(withRecoveryEpoch(baseSignature), { offline: false, urgent: false });
         return;
       }
       seeded = true;
@@ -306,26 +335,26 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): MobileDir
         lastRunSnapshot.tailnet === false &&
         tailnet === true &&
         !(lastRunSnapshot.hasOverlay && !hasOverlay);
-      if (!isAdditiveTailscaleOnly && (urgentTransport || sawOfflineSinceLastRun || baseSignature !== lastObservedSignature)) {
+      if (!isAdditiveTailscaleOnly && (urgentTransport || sawOfflineSinceLastRun || baseSignature !== lastObservedBaseSignature)) {
         pendingTransportChange = true;
       }
 
       let observeUrgent = false;
-      let signature = baseSignature;
       if (urgentRequested) {
         const nowMs = deps.now();
         if (canRunUrgent(nowMs)) {
           urgentRunTimes.push(nowMs);
           observeUrgent = true;
-        } else if (signature === lastObservedSignature) {
-          // Cooled down into debounce + budget: force a distinct signature if reRace missed the offline edge
-          // so createDirectReRace never silently drops recovery at `!changed && !wasOffline`.
-          signature = `${baseSignature}|r:${++cooledRecoverySeq}`;
+        } else if (baseSignature === lastObservedBaseSignature) {
+          // Cooled down into debounce + budget: bump the sticky recovery epoch so createDirectReRace
+          // never silently drops recovery at `!changed && !wasOffline`, and subsequent benign reads keep
+          // matching the same epoch instead of triggering a spurious re-race.
+          cooledRecoverySeq += 1;
         }
       }
 
-      lastObservedSignature = baseSignature;
-      race.observe(signature, { offline: false, urgent: observeUrgent });
+      lastObservedBaseSignature = baseSignature;
+      race.observe(withRecoveryEpoch(baseSignature), { offline: false, urgent: observeUrgent });
     })();
   };
 
@@ -381,7 +410,7 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): MobileDir
       urgentPending = true;
       urgentTransportPending = true;
       pendingTransportChange = true;
-      refresh(state !== undefined ? { liveNetworkState: state } : undefined);
+      refresh(state !== undefined ? { liveNetworkState: state, forceSummaryRead: true } : { forceSummaryRead: true });
     },
     onNetworkState(state) {
       handleNetworkState(state);
@@ -400,7 +429,7 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): MobileDir
       race.dispose();
       race = makeRace();
       seeded = false;
-      lastObservedSignature = null;
+      lastObservedBaseSignature = null;
       refresh({
         ...(state !== undefined ? { liveNetworkState: state } : {}),
         forceSummaryRead: true,

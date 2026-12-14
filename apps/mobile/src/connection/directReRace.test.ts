@@ -364,16 +364,79 @@ describe("startMobileDirectReRace (Part 8 TS-4)", () => {
     await f.advance(0);
     expect(runs).toEqual([{ transportChanged: true, atMs: 0 }]);
 
-    // 2. Inside urgent cooldown (t=1s), a same-signature urgent recovery arrives (e.g. missed offline edge),
-    // followed by an additive Tailscale event during debounce: MUST still fire once after debounce with transportChanged=true!
+    // 2. Inside urgent cooldown (t=1s), a same-signature urgent recovery arrives (e.g. missed offline edge):
+    // MUST fire once after debounce, and a subsequent benign standby event on the same state must NOT fire a spurious 3rd run.
     await f.advance(1_000);
+    race.urgent({ type: "CELLULAR", isConnected: true });
+    await f.advance(DIRECT_RE_RACE_DEBOUNCE_MS);
+    expect(runs).toHaveLength(2);
+    expect(runs[1]!.transportChanged).toBe(true);
+
+    f.path("satisfied|cellular|cellular:pdp_ip0,wifi:en0");
+    await f.advance(DIRECT_RE_RACE_DEBOUNCE_MS + 5_000);
+    expect(runs).toHaveLength(2);
+
+    // 3. Latch test: a cooled-down urgent followed by an additive Tailscale event during debounce MUST keep transportChanged=true.
     race.urgent({ type: "CELLULAR", isConnected: true });
     await f.advance(200);
     f.state.tailnet = true;
     f.path("satisfied|cellular,other|cellular:pdp_ip0,other:utun4");
     await f.advance(DIRECT_RE_RACE_DEBOUNCE_MS);
-    expect(runs).toHaveLength(2);
-    expect(runs[1]!.transportChanged).toBe(true);
+    expect(runs).toHaveLength(3);
+    expect(runs[2]!.transportChanged).toBe(true);
+    race.dispose();
+  });
+
+  it("refreshes stale nativeSummary on foreground and recovers cleanly when nativeSatisfied was false before resume or urgent online", async () => {
+    const f = fakes();
+    const runs: Array<{ transportChanged: boolean }> = [];
+    const race = startMobileDirectReRace({
+      ...f.deps,
+      onRun: (info) => runs.push({ transportChanged: info?.transportChanged ?? true }),
+    });
+    await f.advance(0);
+
+    // 1. Native listener sets nativeSummary while online; then Tailscale comes up while away (no native event).
+    f.path("satisfied|wifi|wifi:en0", true);
+    await f.advance(DIRECT_RE_RACE_DEBOUNCE_MS);
+    expect(runs).toEqual([]);
+
+    f.state.tailnet = true;
+    f.state.summary = "satisfied|wifi,other|other:utun4,wifi:en0";
+    f.foreground();
+    await f.advance(DIRECT_RE_RACE_DEBOUNCE_MS);
+    expect(runs).toEqual([{ transportChanged: false }]);
+
+    // Subsequent non-forced network event on the same state must NOT revert to stale nativeSummary and fire a 2nd run.
+    f.network();
+    await f.advance(DIRECT_RE_RACE_DEBOUNCE_MS + 2_000);
+    expect(runs).toEqual([{ transportChanged: false }]);
+
+    // 2. Native listener reports unsatisfied (offline), then OS recovers while away without another native callback.
+    f.path("unsatisfied||", false);
+    await f.advance(200);
+    f.state.connected = true;
+    f.state.type = "CELLULAR";
+    f.state.summary = "satisfied|cellular|cellular:pdp_ip0";
+    f.state.tailnet = false;
+    f.foreground();
+    await f.advance(DIRECT_RE_RACE_DEBOUNCE_MS);
+    expect(runs).toEqual([{ transportChanged: false }, { transportChanged: true }]);
+
+    // 3. Native listener reports unsatisfied, then urgent(liveOnlineState) arrives before native callback: must recover immediately!
+    await f.advance(15_000);
+    f.path("unsatisfied||", false);
+    await f.advance(200);
+    f.state.connected = true;
+    f.state.type = "WIFI";
+    f.state.summary = "satisfied|wifi|wifi:en0";
+    race.urgent({ type: "WIFI", isConnected: true });
+    await f.advance(0);
+    expect(runs).toEqual([
+      { transportChanged: false },
+      { transportChanged: true },
+      { transportChanged: true },
+    ]);
     race.dispose();
   });
 });

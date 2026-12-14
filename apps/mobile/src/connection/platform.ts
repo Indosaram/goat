@@ -753,7 +753,7 @@ const wakeupChanges = Stream.mergeAll(
                   if (MOBILE_HYBRID_SOCKET_CAP_ENABLED) {
                     mobileSocketGovernor.onNetworkPathChanged();
                   }
-                  resetPenHttpAfterResume({ startedBeforeMs: backgroundedAtMs ?? nowMs });
+                  resetPenHttpAfterResume({ startedBeforeMs: nowMs });
                   activeDirectReRace?.syncBaseline(latestObservedNetworkState ?? undefined);
                   const resumeWakeup =
                     wakeup ?? (longInactive ? "application-active-long" : "application-active-probe");
