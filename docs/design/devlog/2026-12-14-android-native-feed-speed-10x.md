@@ -5,7 +5,7 @@ Make GOAT 2 Android's native thread / Bot feed (`apps/mobile/modules/goat-thread
 instant and native-smooth (10x target on hot native paths) with **unchanged architecture, UX, and behavior**:
 - Zero visual, semantic, scrolling/anchor, text-selection, accessibility, interactive-row, or WebView-isolation regressions.
 - Preserve Rust SSOT (`PR #6026`) and prior Android catch-up / warm-resume optimizations (`PR #5961`) without repeating or weakening them.
-- Prove improvements with RED -> GREEN regression tests (work-count and semantic invariants), reproducible JVM + Robolectric SDK 35 before/after medians and tails (with work counts reported separately from time), and before/after `arm64-v8a` Release Hermes Dev APKs built via `scripts/android-build.sh` on `lidge`.
+- Prove improvements with RED -> GREEN regression tests (work-count and semantic invariants), reproducible JVM + Robolectric SDK 35 before/after medians and tails (with work counts reported separately from time), and before/after `arm64-v8a` Release Hermes Dev APKs built via `scripts/android-build.sh` on the Linux build host.
 
 ## Scope & Classification
 - **Class:** C2/C3 (Android native thread feed hot paths, tests therein, and unique devlog).
@@ -19,12 +19,11 @@ instant and native-smooth (10x target on hot native paths) with **unchanged arch
 - **Baseline compile blocker found & repaired separately:**
   - At `32cec457f67`, `:goat-mobile-thread-feed-native:compileReleaseKotlin` failed on `FeedHolders.kt:323,458,459,486` because `PR #6026` changed `FeedRow.bool(key)` in `FeedModel.kt:59` to return `Boolean?` while every Android caller expects non-null `Boolean` (matching iOS `FeedCells.swift:15`).
   - Commit `1fa9814f363ebac466d0878db62ed793cb0e550f` (`fix(mobile-android): restore FeedRow.bool non-null return for Android compile`) applies ONLY that 1-line compile repair (zero speed edits, no merge of `#6027`) as the minimal compilable BEFORE baseline.
-- **Host / Device state (observed on `lidge`):**
+- **Host / Device state (observed on the Linux build host):**
   - `scripts/disk-preflight.sh`: `ok, 351–402 GB free` (`kache 2.4.0` ok).
   - Android emulator (`goat-dev`): unavailable on headless Linux build host (`device.list` empty, no `Sdk/emulator` or AVDs; toolchains are owner-only). On-device/emulator paired E2E is recorded as `NOT RUN:` and `arm64-v8a` Release Hermes Dev APKs are built via `PEN_CHANNEL=dev APP_VARIANT=development scripts/android-build.sh assembleRelease` for local coordinator emulator testing.
 
 ## Independent Audit (PABCD Phase A)
-- **Task ID:** `thr_dedfbfeb7ce9bcc4eaa695f3aac9dfe7` (`antigravity / gemini-4-neon`, `thought_level: high`).
 - **Verdict:** `REQUEST_CHANGES` — 4 P0s, 7 P1s, 4 P2s, 3 P3s. **All 18 items incorporated in Phase B:**
   - **P0 #1 (`FeedHolders.kt`):** View-scoped char-bounded `LruCache` (`256 * 1024` chars) storing ONLY immutable `SpannedString` / plain `String` keyed by `(block, palette)`, cleared on `setThemeJson()`/`onTrimMemory()`/`onLowMemory()`/`cleanup()`, skipping `blocks.lastIndex` on `!full` streaming updates; stateless `FeedLinkSpan` delegating via `(widget.parent as? FeedMarkdownBlocks)?.onLink`.
   - **P0 #2 (`FeedMarkdown.kt`):** `ConcatList : AbstractList<MarkdownBlock>` with frozen `stableCount`; append-only `stableBlocksList` replaced with a fresh `ArrayList()` on prefix reset (never `.clear()`).
@@ -49,7 +48,7 @@ instant and native-smooth (10x target on hot native paths) with **unchanged arch
 
 ## Verification Proofs
 
-### RED -> GREEN Regressions (Observed on `lidge`, Robolectric SDK 35)
+### RED -> GREEN Regressions (Observed on the Linux build host, Robolectric SDK 35)
 Command:
 `./gradlew --no-daemon -Pandroid.builder.sdkDownload=false :goat-mobile-thread-feed-native:testDebugUnitTest --tests expo.modules.goatthreadfeed.FeedPerformanceAndSemanticsTest`
 
@@ -100,17 +99,17 @@ Observed via `FeedPerformanceAndSemanticsTest.benchmarkAndroidFeedWorkloads` on 
 | `BENCH_ROBO_TAIL_100` (100 tail inserts + insets on 2,000 rows) | 98.037 / 126.401 / 126.401 | **97.257 / 107.765 / 107.765** | **1.0x** (test-backend bound) |
 
 ### NOT RUN
-- `NOT RUN:` Android emulator (`goat-dev`) paired E2E (`scripts/mobile-paired-e2e.ts --platform android`) and GOAT Phone Use UI timing — headless Linux host has no Android emulator or AVD installed (`device.list` empty). Local coordinator testing uses the `arm64-v8a` Release Hermes Dev APKs built on `lidge`.
+- `NOT RUN:` Android emulator (`goat-dev`) paired E2E (`scripts/mobile-paired-e2e.ts --platform android`) and GOAT Phone Use UI timing — headless Linux host has no Android emulator or AVD installed (`device.list` empty). Local coordinator testing uses the `arm64-v8a` Release Hermes Dev APKs built on the Linux build host.
 
 ## Independent Review (PABCD Phase C)
-- **Round 1 (`thr_cb4dafbed5648b6f6fe2e0562ab184d2`, `antigravity / gemini-4-neon`, `thought_level: high`) on `71ce38297e`:** `REQUEST_CHANGES` (2 P1, 1 P2, 2 P3):
+- **Round 1 on `71ce38297e`:** `REQUEST_CHANGES` (2 P1, 1 P2, 2 P3):
   - **P1 #1 (Fixed):** Unconditionally restyle `metaView` and all `actionViews` (including `GONE` pooled slots) inside `if (themeChanged)` in `MarkdownHolder.renderFooter` (`FeedHolders.kt`); added regression for `meta: null -> non-null` and `2 -> 1 -> 2` actions across theme switch.
   - **P1 #2 (Fixed):** Unconditionally restyle all `mediaChipSlots` (including `GONE` pooled slots) inside `if (themeChanged)` in `CardHolder` (`FeedKind.MEDIA`); added regression for `3 -> 1 -> 3` chips across theme switch.
   - **P2 #3 (Fixed):** Separated always-on `deterministicWorkCountsStayZero()` (`assertEquals(0, ...)`) from `GOAT_BENCH=1`/`-Dgoat.bench=1`-gated `benchmarkAndroidFeedWorkloads()`.
   - **P3 #4 (Verified parity):** Original `applyText` computed `paint.fontMetricsInt.let { it.descent - it.ascent }` (excluding leading), matching `fm.descent - fm.ascent` identically.
   - **P3 #5 (Fixed):** Added O(1) `heldRows[item.position].id != item.id` guard on `updatedPositions` in `FeedModel.kt`.
-- **Round 2 (`thr_cb4dafbed5648b6f6fe2e0562ab184d2`, continued, `antigravity / gemini-4-neon`, `thought_level: high`) on `10a2fb6373`:** **`APPROVE`** (0 P0, 0 P1, 0 P2, 0 P3 remaining). Confirmed all Round 1 P1/P2/P3 items closed, scope strictly within `apps/mobile/modules/goat-thread-feed/android/**` + devlog, and clean tree ready to push.
+- **Round 2 on `10a2fb6373`:** **`APPROVE`** (0 P0, 0 P1, 0 P2, 0 P3 remaining). Confirmed all Round 1 P1/P2/P3 items closed, scope strictly within `apps/mobile/modules/goat-thread-feed/android/**` + devlog, and clean tree ready to push.
 
 ## Open Gaps
 - Rebuilding `1fa9814f363` BEFORE APK with `PEN_CHANNEL=dev APP_VARIANT=development` and verifying `Channel=dev` in `libgojni.so`; AFTER APK awaits coordinator's combined integration SHA.
-- On-device/emulator paired E2E remains `NOT RUN` on headless `lidge` and runs on the coordinator's local Android emulator using the delivered `arm64-v8a` Release Hermes Dev APKs.
+- On-device/emulator paired E2E remains `NOT RUN` on headless the Linux build host and runs on the coordinator's local Android emulator using the delivered `arm64-v8a` Release Hermes Dev APKs.
