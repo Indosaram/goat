@@ -5,7 +5,7 @@
 // createDirectReRace debounces it, runs one at a time and keeps to its budget. A run forgets the relay winners and the
 // resolved MagicDNS names (every later dial gives direct candidates their head start) and then sends the wakeup a
 // connection-type change sends. It never closes a live session.
-import { createDirectReRace, type DirectReRace, type DirectReRaceTimers } from "@goat2/client";
+import { createDirectReRace, DIRECT_RE_RACE_DEBOUNCE_MS, type DirectReRace, type DirectReRaceTimers } from "@goat2/client";
 import {
   canonicalizeNetworkPathSummary,
   extractPhysicalTransportSummary,
@@ -117,6 +117,7 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): MobileDir
   let lastObservedBaseSignature: string | null = null;
   let cooledRecoverySeq = 0;
   const urgentRunTimes: number[] = [];
+  let lastUrgentRequestAt: number | undefined;
   const activeTimers = new Set<unknown>();
   const isBackground = deps.isBackground ?? (() => false);
 
@@ -159,12 +160,18 @@ export function startMobileDirectReRace(deps: MobileDirectReRaceDeps): MobileDir
   let race = makeRace();
 
   const canRunUrgent = (nowMs: number): boolean => {
+    const previous = lastUrgentRequestAt;
+    lastUrgentRequestAt = nowMs;
     while (urgentRunTimes.length > 0 && nowMs - (urgentRunTimes[0] ?? 0) >= URGENT_RE_RACE_WINDOW_MS) {
       urgentRunTimes.shift();
     }
     if (urgentRunTimes.length >= MAX_URGENT_RE_RACES_PER_WINDOW) return false;
     const last = urgentRunTimes[urgentRunTimes.length - 1];
     if (last !== undefined && nowMs - last < URGENT_RE_RACE_COOLDOWN_MS) return false;
+    // A continuous flap is still the first move even when it outlasts the cooldown.
+    // Let its trailing debounce settle it. Spending the second urgent run mid-burst
+    // would leave the next distinct move waiting behind a full minute of budget.
+    if (last !== undefined && previous !== undefined && nowMs - previous < DIRECT_RE_RACE_DEBOUNCE_MS) return false;
     return true;
   };
 
