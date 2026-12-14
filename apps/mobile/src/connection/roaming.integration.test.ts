@@ -767,8 +767,7 @@ it("recovers a silent path after a suppressed burst even when native eviction st
       }
       yield* tick(3_000);
       const evictions = pen.evictPenTunnelSessions.mock.calls.length;
-      expect(evictions).toBeLessThanOrEqual(3);
-      expect(evictions).toBeGreaterThanOrEqual(2);
+      expect(evictions).toBe(2);
       expect(pen.openSocket).toHaveBeenCalledTimes(1);
       const eviction = Promise.withResolvers<number>();
       pen.evictPenTunnelSessions.mockImplementationOnce(() => eviction.promise);
@@ -791,6 +790,26 @@ it("recovers a silent path after a suppressed burst even when native eviction st
       }
       yield* tick(3_000);
       expect(pen.openSocket).toHaveBeenCalledTimes(2);
+
+      // Both immediate moves and the debounced run have now been spent. Real connectivity
+      // and permission evidence must still get through without waiting for the path budget.
+      h.silent.add("2");
+      network("NONE");
+      yield* tick(4_000);
+      expect(yield* h.state).toMatchObject({ phase: "offline" });
+      expect(pen.openSocket).toHaveBeenCalledTimes(2);
+      pen.openSocket.mockRejectedValue(
+        Object.assign(new Error("ERR_PEN_REFUSED: ERR_PEN_UNLISTED: no longer listed"), {
+          code: "ERR_PEN_REFUSED",
+        }),
+      );
+      network("CELLULAR");
+      yield* tick(1_000);
+      expect(yield* h.state).toMatchObject({
+        phase: "blocked",
+        lastFailure: { reason: "permission" },
+      });
+      expect(h.wipeRevoked.mock.calls).toEqual([["machine"]]);
     }),
   ));
 
