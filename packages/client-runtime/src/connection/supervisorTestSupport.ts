@@ -126,7 +126,7 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
     reason: "application-active",
   });
   const closedSessions = yield* Ref.make<
-    ReadonlyArray<Deferred.Deferred<never, ConnectionTransientError>>
+    ReadonlyArray<Deferred.Deferred<never, ConnectionAttemptError>>
   >([]);
 
   const connectivity = Connectivity.Connectivity.of({
@@ -153,7 +153,7 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
     options?.onSessionOpened?.(attempt);
     const open = attempt - (yield* Ref.get(releaseCount));
     yield* Ref.update(maxOpenSessions, (max) => Math.max(max, open));
-    const closed = yield* Deferred.make<never, ConnectionTransientError>();
+    const closed = yield* Deferred.make<never, ConnectionAttemptError>();
     yield* Ref.update(closedSessions, (sessions) => [...sessions, closed]);
     const awaitingReply = options?.awaitingReplyFor?.(attempt) ?? options?.awaitingReply;
     const session = yield* Effect.acquireRelease(
@@ -309,7 +309,7 @@ export const makeHarness = Effect.fn("TestConnectionHarness.make")(function* (op
     /** Closes one session (by number, from 1) with an error, as its socket's close event would. */
     closeSession: Effect.fn("TestConnectionHarness.closeSession")(function* (
       session: number,
-      error = transient("Session closed."),
+      error: ConnectionAttemptError = transient("Session closed."),
     ) {
       const closed = (yield* Ref.get(closedSessions))[session - 1];
       if (closed) yield* Deferred.fail(closed, error);

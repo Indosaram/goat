@@ -440,8 +440,9 @@ export const runRoamSimulation = Effect.fn("RoamSimulation.run")(function* (seed
         sim.streaming = action.on;
         break;
     }
-    // Fibers woken by the step run before the next one.
-    yield* TestClock.adjust(0);
+    // Fibers the step woke start, and register their timers, before virtual time moves (a fork registers its first
+    // sleep only when it runs; without this a probe's answer time would include the timers that fired first).
+    for (let turn = 0; turn < 100; turn++) yield* Effect.yieldNow;
   }
   yield* TestClock.adjust("2 minutes");
 
