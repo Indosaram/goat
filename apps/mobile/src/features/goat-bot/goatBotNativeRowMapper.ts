@@ -455,8 +455,8 @@ function withoutLanes(row: FeedRow): FeedRow {
 
 const fieldsKey = (row: FeedRow) => JSON.stringify(withoutLanes(row));
 
-function laneOps(previous: FeedRow, next: FeedRow): RowOp[] {
-  const ops: RowOp[] = [];
+function pushRowChanges(ops: RowOp[], previous: FeedRow, next: FeedRow): void {
+  if (fieldsKey(previous) !== fieldsKey(next)) ops.push({ op: "updateItem", row: withoutLanes(next) });
   for (const name of lanesOf(next)) {
     const held = previous[name]?.value ?? "";
     const value = next[name]?.value ?? "";
@@ -468,7 +468,6 @@ function laneOps(previous: FeedRow, next: FeedRow): RowOp[] {
       ops.push({ op: "replaceText", id: next.id, lane: name, base: 0, text: value });
     }
   }
-  return ops;
 }
 
 /**
@@ -477,6 +476,25 @@ function laneOps(previous: FeedRow, next: FeedRow): RowOp[] {
  * them in `next` (kept, or inserted earlier in the same batch). Rows that are the same object are skipped unread.
  */
 export function goatBotFeedOps(previous: ReadonlyArray<FeedRow>, next: ReadonlyArray<FeedRow>): RowOp[] | null {
+  // The sender checks again after each acknowledgement, even if no new window arrived.
+  if (previous === next) return [];
+  // The mapper supplies immutable rows with unique ids. A streaming reply usually
+  // changes just one row, so avoid rebuilding indexes for the entire chat.
+  if (previous.length === next.length) {
+    const changes: RowOp[] = [];
+    for (let i = 0; i < next.length; i += 1) {
+      const old = previous[i]!;
+      const row = next[i]!;
+      if (old === row) continue;
+      if (old.id !== row.id || old.kind !== row.kind) return structuralFeedOps(previous, next);
+      pushRowChanges(changes, old, row);
+    }
+    return changes;
+  }
+  return structuralFeedOps(previous, next);
+}
+
+function structuralFeedOps(previous: ReadonlyArray<FeedRow>, next: ReadonlyArray<FeedRow>): RowOp[] | null {
   const before = new Map(previous.map((row) => [row.id, row]));
   const kept = new Set<string>();
   for (const row of next) {
@@ -492,8 +510,7 @@ export function goatBotFeedOps(previous: ReadonlyArray<FeedRow>, next: ReadonlyA
   for (const row of next) {
     const old = before.get(row.id);
     if (!kept.has(row.id) || old === row || old === undefined) continue;
-    if (fieldsKey(old) !== fieldsKey(row)) ops.push({ op: "updateItem", row: withoutLanes(row) });
-    ops.push(...laneOps(old, row));
+    pushRowChanges(ops, old, row);
   }
   let run: FeedRow[] = [];
   let anchor: string | null = null;
