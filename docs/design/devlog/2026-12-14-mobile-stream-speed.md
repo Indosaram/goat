@@ -29,3 +29,7 @@ The smaller chat missed the 10x target. A changed reply still needs parsing. Cop
 - `node scripts/check-discipline.ts deb3338fc8a 047fe70bea5` passed. `pnpm check:ratchets` passed on the first change.
 - `node scripts/mobile-paired-e2e.ts --platform none` with the installed host seeded five threads and a bot chat and stopped cleanly. This checks fixture setup only.
 - NOT RUN: combined-head mobile CI, paired Release Hermes comparison and physical-device timings at this checkpoint.
+
+## Bot verification follow-up
+
+The integration branch `goat2_speed1214_integration` ran `pnpm --filter @goat/mobile test --maxWorkers=3` starting at `047fe70bea5` (1,108 files, 10,441 tests passed, one skipped). The production code was unchanged during the run. The audit requested explicit tests for stable history when a live reply grows into a table, a live visual or an image, plus attachment, dock, and event action checks. These were added during that run and verified separately on `793be12a480` with the same four focused filters and three workers (85 passed) and mobile typechecking (exit 0). The full run is not proof of the later test additions. Workspace typechecking with two workers, i18n, ratchets and discipline passed on this production tree.
