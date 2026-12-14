@@ -421,27 +421,14 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     [SubscriptionRef.set(session, Option.none()), SubscriptionRef.set(prepared, Option.none())],
     { discard: true },
   );
-  /** A lease kept through an offline spell: what it published, to publish again when its socket answers. */
-  let parked:
-    | {
-        readonly generation: number;
-        readonly session: RpcSession.RpcSession;
-        readonly prepared: Option.Option<PreparedConnection>;
-        readonly state: SupervisorConnectionState;
-      }
-    | undefined;
   /** Set by an attempt whose lease ended for a held replacement: that attempt leaves its session published. */
   const handingOver = yield* Ref.make(false);
   const probeAnswerTimes = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
   /**
    * Any other end of an attempt clears its session and closes a replacement still held (an old session's close that
-   * beat the handover, an interruption): a held socket is adopted only through a committed handover. A kept lease's
-   * record ends with its attempt.
+   * beat the handover, an interruption): a held socket is adopted only through a committed handover.
    */
-  const clearLeaseUnlessHandingOver = Effect.sync(() => {
-    parked = undefined;
-  }).pipe(
-    Effect.andThen(Ref.getAndSet(handingOver, false)),
+  const clearLeaseUnlessHandingOver = Ref.getAndSet(handingOver, false).pipe(
     Effect.flatMap((handing) => (handing ? Effect.void : Effect.andThen(discardReplacement, clearLease))),
   );
 
@@ -907,43 +894,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     requestBetterRouteCheck,
     isActiveSocket: Effect.gen(function* () {
       if (!(yield* Ref.get(intent)).desired) return false;
-      return parked !== undefined || Option.isSome(yield* SubscriptionRef.get(session));
+      return Option.isSome(yield* SubscriptionRef.get(session));
     }),
-    // A kept lease publishes what an ended one does (no session, offline) and keeps what it needs to come back.
-    parkOffline: (lease) =>
-      Effect.gen(function* () {
-        const current = yield* SubscriptionRef.get(state);
-        const published = yield* SubscriptionRef.get(session);
-        if (
-          current.phase !== "connected" ||
-          current.generation !== lease.generation ||
-          Option.isNone(published) ||
-          published.value !== lease.session
-        )
-          return false;
-        parked = {
-          generation: lease.generation,
-          session: lease.session,
-          prepared: yield* SubscriptionRef.get(prepared),
-          state: current,
-        };
-        yield* clearLease;
-        yield* setState(offlineState(yield* Ref.get(intent), lease.generation, current.attempt, null));
-        return true;
-      }),
-    resumeParked: (lease) =>
-      Effect.gen(function* () {
-        const kept = parked;
-        if (kept === undefined || kept.generation !== lease.generation) return;
-        const current = yield* SubscriptionRef.get(state);
-        const wanted = yield* Ref.get(intent);
-        if (!wanted.desired || current.phase !== "offline" || current.generation !== lease.generation) return;
-        parked = undefined;
-        // The session first: a consumer that reads it on the state change sees the session it waited for.
-        yield* SubscriptionRef.set(prepared, kept.prepared);
-        yield* SubscriptionRef.set(session, Option.some(kept.session));
-        yield* setState({ ...kept.state, network: wanted.network });
-      }),
     adoptReplacement,
     probeAnswerTimes,
     pathEvents: Ref.get(pathEvents),
@@ -1483,11 +1435,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
 
       if (failedProbe && (error.retryAfterMillis ?? 0) <= 0) {
         resetRetryLadder();
-        // With the device offline the loop shows offline next; a connecting flash in between would be untrue.
-        const failedIntent = yield* Ref.get(intent);
-        if (failedIntent.network !== "offline") {
-          yield* setState(connectingState(failedIntent, generation, 1, latestFailure));
-        }
+        yield* setState(connectingState(yield* Ref.get(intent), generation, 1, latestFailure));
         continue;
       }
 

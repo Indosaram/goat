@@ -26,10 +26,8 @@ export const dispatch = (command: OrchestrationV2Command) =>
 // stops a frame that kills the socket from looping.
 const MAX_LOST_TRANSPORT_RESENDS = 2;
 // The supervisor clears a dead session as soon as the socket's failure reaches pending
-// requests, so a session current and connected after this grace is a live one whose reply was
-// lost (a frame the client could not parse), and the same command goes again on it. That holds
-// whenever it is connected again after the grace: a lease kept through an offline spell publishes
-// no session while offline and the same one again when its socket answers.
+// requests, so a session still current and connected after this grace is a live one whose
+// reply was lost (a frame the client could not parse), and the same command goes again on it.
 const SAME_SESSION_RESEND_GRACE = Duration.seconds(5);
 const MESSAGE_ATTEMPT_WAIT_BOUND_NANOS = Duration.toNanosUnsafe(Duration.seconds(60));
 // Past this the person gets the draft back instead of a send that never ends.
@@ -109,26 +107,18 @@ export const dispatchMessage = Effect.fn("EnvironmentCommands.dispatchMessage")(
       ),
       Effect.sleep(SAME_SESSION_RESEND_GRACE).pipe(
         Effect.andThen(
-          Stream.merge(
-            SubscriptionRef.changes(supervisor.session),
-            SubscriptionRef.changes(supervisor.state),
-          ).pipe(
-            Stream.mapEffect(() =>
-              Effect.all([
-                SubscriptionRef.get(supervisor.session),
-                SubscriptionRef.get(supervisor.state),
-              ]),
-            ),
-            Stream.filter(
-              ([session, state]) =>
-                Option.isSome(session) &&
-                Option.isSome(attemptSession) &&
-                session.value === attemptSession.value &&
-                state.phase === "connected",
-            ),
-            Stream.runHead,
-            Effect.map(Option.map(([session]) => session)),
-          ),
+          Effect.all([
+            SubscriptionRef.get(supervisor.session),
+            SubscriptionRef.get(supervisor.state),
+          ]),
+        ),
+        Effect.flatMap(([session, state]) =>
+          Option.isSome(session) &&
+          Option.isSome(attemptSession) &&
+          session.value === attemptSession.value &&
+          state.phase === "connected"
+            ? Effect.succeedSome(session)
+            : Effect.never,
         ),
       ),
     ]).pipe(Effect.timeoutOption(Duration.nanos(deadline > now ? deadline - now : 0n)));
