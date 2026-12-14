@@ -2,7 +2,7 @@
 
 ## Final integration results
 
-At code commit `7d87ce32e0`, 20 silent swaps delivered all 40 new messages in order without a duplicate or a session gap. Four broader scripts cut socket opens from 341 to 171. They still recorded 23 visible interruptions totaling 7.8 seconds, unchanged from the baseline. These synthetic tests measure connection work and continuity. They do not measure battery life or predict a device-wide improvement.
+At code commit `5251f90023`, 20 silent swaps delivered all 40 new messages in order without a duplicate or a session gap. Four broader scripts cut socket opens from 341 to 171. They still recorded 23 visible interruptions totaling 7.8 seconds, unchanged from the baseline. These synthetic tests measure connection work and continuity. They do not measure battery life or predict a device-wide improvement.
 
 ## Scope and baseline
 
@@ -63,7 +63,7 @@ At `34a26dda6d` the lease monitor propagates a Pen server credential refusal fro
 
 ## Final lease and handover checks
 
-Merged `41fa0c973c` at `d313775999`. Relative to that input, only the integration refusal handling differs in client-runtime production code. The combined review covered the event counter added by `6b6f796f08`. At `7d87ce32e0` the supervisor counts a move before queuing the signal (`packages/client-runtime/src/connection/supervisor.ts:445-452`). The replacement records the last confirmed count. The next monitor checks the count again after publication (`connectedLease.ts:648-661`). A newer move starts a fresh probe even if the previous queue was drained. The new lease rechecks its candidate's close watcher and current route. Exiting an attempt without a valid handover releases the held session.
+Merged `41fa0c973c` at `d313775999`. Before the long-wake follow-up, only the integration refusal handling differed from that input in client-runtime production code. The combined review covered the event counter added by `6b6f796f08`. At `7d87ce32e0` the supervisor counts a move before queuing the signal (`packages/client-runtime/src/connection/supervisor.ts:445-452`). The replacement records the last confirmed count. The next monitor checks the count again after publication (`connectedLease.ts:648-661`). A newer move starts a fresh probe even if the previous queue was drained. The new lease rechecks its candidate's close watcher and current route. Exiting an attempt without a valid handover releases the held session.
 
 Observed on `7d87ce32e0`. In `apps/mobile/src/connection/roaming.integration.test.ts`, the pending Bot message stays in flight at 2,999 ms. At 3,000 ms of offline silence the supervisor clears the session and the queue reports a failed attempt. No injected socket close is needed. Replay confirms the same request ID after return without another send. An explicit refusal during replacement or upgrade closes the old session and blocks passive redials. The test separately exercises recovery by explicit retry. The combined suite also checks zero socket and listener leaks after each case.
 
@@ -94,7 +94,7 @@ The 171 opens comprised 27 full dials, 58 replacements and 86 upgrade attempts. 
 
 The separate 20-swap test used the real driver and wire with a synthetic host, 120 notices and 21 opens. It measured 100 probes during healthy bursts, 20 during swaps and 21 setup status frames. Healthy bursts triggered no reconnects. Each replacement subscribed from the last cursor. The longest swap took 150 virtual ms with an immediately answering replacement. The test observed no session gaps, transient status changes or degraded time. Its timing excludes real network and native scheduling delays.
 
-## Final gates at `7d87ce32e0`
+## Checks before the final review at `7d87ce32e0`
 
 The following selections ran with local doubles or loopback and at most two concurrent package test workers. The focused 12-case mobile test and 23-case metrics run are subsets of the package selections.
 
@@ -120,3 +120,9 @@ NOT RUN: Fleet benchmark, full unfiltered package suites, a combined speed build
 ## Combined review follow-up
 
 Grok's first combined review passed the supervisor-wide path-event count, closed candidate handling, credential refusal and burst pacing. It identified one P1, accepted after tracing `connectedLease.ts:764-775,901-925` at `7d87ce32e0`. A long foreground return can arrive while the offline probe owns the lease. That monitor consumes the wake, so the supervisor never sees the instruction to retry past a potentially stale offline report. The fix must retain that one wake only through the current probe, leave its original three-second deadline intact, keep an answering session and never schedule repeated retries in a real outage. This preserves the final lease's decision to release silent offline sessions. A concurrent stop can still delay a refusal recorded by an already finishing race or upgrade. A later dial checks admission again.
+
+At `92160f9338`, the new mobile case stayed offline at generation one, and the duplicate-wake case saw one session when it needed two. At `5251f90023` the lease keeps a single retry flag for the check already running. Each check starts with the flag cleared. A delayed foreground wake while the network still reports offline enables the supervisor's existing one-attempt override only if the probe stays silent. The mobile test holds tunnel eviction for 500 virtual ms, verifies no new dial at 2,999 ms and recovers the missed turn at the 3,000 ms probe boundary. The active socket survives a successful probe. Two wakes during a genuine outage yield one extra attempt and then a full minute without further dialing.
+
+Observed at `5251f90023`. All 13 mobile roaming tests, 14 lease recovery tests and the broader 676-test client-runtime selection passed. Rerunning the four-seed simulation and 20-swap test produced the same counters as above. Both package typechecks, changed-file Oxlint, discipline and whitespace checks passed.
+
+The broader mobile selection at `5251f90023` passed 1,111 tests across 116 files with only the opt-in fleet benchmark skipped. Root ratchets and the web i18n check also passed. No CI or device evidence was generated.
