@@ -275,6 +275,56 @@ describe("message dispatch after socket loss", () => {
       }).pipe(Effect.provide(layerTestRandom)),
   );
 
+  it.effect(
+    "resends a lost message once on the same session when it comes back connected after an offline spell",
+    () =>
+      Effect.gen(function* () {
+        const commands: OrchestrationV2Command[] = [];
+        const landed = new Set<string>();
+        const supervisor = yield* makeSupervisor(commands);
+        const healthySession = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.session));
+        const firstAttemptLost = yield* Deferred.make<void>();
+        const lossyClient = {
+          ...healthySession.client,
+          [ORCHESTRATION_V2_WS_METHODS.dispatchCommand]: (command: OrchestrationV2Command) =>
+            Effect.gen(function* () {
+              commands.push(command);
+              landed.add(command.commandId);
+              if (commands.length > 1) return { sequence: commands.length };
+              yield* Deferred.succeed(firstAttemptLost, undefined);
+              return yield* socketClosed();
+            }),
+        } as unknown as WsRpcProtocolClient;
+        const kept = { ...healthySession, client: lossyClient };
+        yield* SubscriptionRef.set(supervisor.session, Option.some(kept));
+
+        const sendFiber = yield* startThreadTurn(message("kept-offline")).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.forkChild,
+        );
+        yield* Deferred.await(firstAttemptLost);
+        // The reply was lost, and the device goes offline before the grace ends: the lease keeps its socket but
+        // publishes no session while offline.
+        yield* SubscriptionRef.set(supervisor.session, Option.none());
+        const offline: SupervisorConnectionState = { ...CONNECTED_STATE, phase: "offline" };
+        yield* SubscriptionRef.set(supervisor.state, offline);
+        yield* TestClock.adjust("30 seconds");
+        expect(commands).toHaveLength(1);
+        expect(sendFiber.pollUnsafe()).toBeUndefined();
+        // The socket answers after the network returns: the same session is published again, connected.
+        yield* SubscriptionRef.set(supervisor.session, Option.some(kept));
+        yield* SubscriptionRef.set(supervisor.state, CONNECTED_STATE);
+        // Before: the one check at 5 s had passed, and the same session never counts as a replacement, so the
+        // message waited for its 10 minute bound.
+        expect(Exit.isSuccess(yield* Fiber.await(sendFiber))).toBe(true);
+        expect(commands.map((command) => command.commandId)).toEqual([
+          "command-kept-offline",
+          "command-kept-offline",
+        ]);
+        expect(landed.size).toBe(1);
+      }).pipe(Effect.provide(layerTestRandom)),
+  );
+
   it.effect("does not resend on a session the supervisor cleared inside the grace", () =>
     Effect.gen(function* () {
       const commands: OrchestrationV2Command[] = [];

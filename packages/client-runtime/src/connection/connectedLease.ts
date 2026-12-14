@@ -128,6 +128,13 @@ export function makeConnectedLeaseMonitor<
    */
   readonly adoptReplacement?: (replacement: AdoptableReplacement) => Effect.Effect<void>;
   /**
+   * A Pen lease whose socket went silent while the device reports offline: publish no session and show offline (what
+   * consumers see when the lease ends), but keep the socket inside the lease. Without it the lease ends.
+   */
+  readonly parkOffline?: (lease: Lease) => Effect.Effect<void>;
+  /** A kept lease's socket answered a probe sent after the network returned: publish the same session again. */
+  readonly resumeParked?: (lease: Lease) => Effect.Effect<void>;
+  /**
    * Path events (network back online, the network-changed wakeup) the supervisor counted as they were signalled, so a
    * count survives the queue between one lease and the next.
    */
@@ -149,6 +156,8 @@ export function makeConnectedLeaseMonitor<
     adoptReplacement,
     probeAnswerTimes,
     pathEvents,
+    parkOffline,
+    resumeParked,
   } = input;
   const isPenTarget = target._tag === "Goat2PenConnectionTarget";
   const readPenPath = (connection: ConnectionDriver.RouteConnection) =>
@@ -552,6 +561,13 @@ export function makeConnectedLeaseMonitor<
     /** Armed by the first path event a path-started race outlives; never moved by later ones. */
     let raceRestart: Fiber.Fiber<void> | undefined;
     let raceHandoff: Handoff = { handedOff: false };
+    /** Kept through an offline spell (parkOffline): no session published, its socket waits for the network's return. */
+    let parked = false;
+    const unpark = Effect.gen(function* () {
+      if (!parked) return;
+      parked = false;
+      if (resumeParked !== undefined) yield* resumeParked(lease);
+    });
     let upgradeHandoff: Handoff = { handedOff: false };
     const stopRaceRestart = Effect.gen(function* () {
       if (raceRestart === undefined) return;
@@ -728,6 +744,8 @@ export function makeConnectedLeaseMonitor<
         yield* stopRaceRestart;
         const moved = raceIsWake && (yield* readNetworkSignals) !== raceStartSignals;
         if (event.outcome === "kept") {
+          // A kept lease's race starts when the network returns, so its probe went out after the return.
+          yield* unpark;
           // The answer may predate the latest path event: confirm with a probe sent now (the new race dials only if
           // the socket stays silent past the grace).
           if (moved && (yield* currentNetwork) !== "offline" && (yield* isActiveSocket)) {
@@ -752,14 +770,24 @@ export function makeConnectedLeaseMonitor<
         offlineProbe = undefined;
         if (event.result === "answered") {
           yield* Ref.set(probeUnanswered, false);
+          yield* unpark;
           continue;
         }
         // A probe that failed because the socket is closing leaves the decision to its close
         // event (and close code), as in the resume race.
         if (event.result === "failed") continue;
-        // Ends without resetting retry, so the supervisor shows offline and dials again only
-        // once the network returns (a reset would make it ignore offline and dial at once).
-        if ((yield* currentNetwork) === "offline" && (yield* isActiveSocket)) return false;
+        if ((yield* currentNetwork) === "offline" && (yield* isActiveSocket)) {
+          // Ends without resetting retry, so the supervisor shows offline and dials again only
+          // once the network returns (a reset would make it ignore offline and dial at once).
+          if (!isPenTarget || parkOffline === undefined) return false;
+          // A Pen socket often survives a short offline spell (a lift, a weak access point): show offline and publish
+          // no session, as an ended lease does, but keep the socket. The network's return races it; its close or the
+          // silence watchdog still ends the lease.
+          if (!parked) {
+            parked = true;
+            yield* parkOffline(lease);
+          }
+        }
         continue;
       }
       if (event._tag === "RequestUnanswered") {
@@ -805,6 +833,7 @@ export function makeConnectedLeaseMonitor<
         probe = undefined;
         if (Exit.isSuccess(event.exit)) {
           yield* Ref.set(probeUnanswered, false);
+          yield* unpark;
           if (
             replacement !== undefined &&
             replacementFrames !== undefined &&
@@ -826,6 +855,15 @@ export function makeConnectedLeaseMonitor<
       const next = event.signal;
       const end = yield* connectedLeaseEnd(next, lease);
       if (end !== undefined) return end === "reset";
+      // A kept lease on Retry or a long foreground return: dial now, past an offline report that may be stale (what an
+      // ended lease does on goat2), instead of waiting on a socket that stopped answering.
+      if (
+        parked &&
+        (next._tag === "RetryRequested" || (next._tag === "Wakeup" && next.reason === "application-active-long"))
+      )
+        return true;
+      /** A kept lease whose network came back (online, or a status the platform could not read). */
+      const parkedReturn = parked && next._tag === "NetworkChanged" && next.network !== "offline";
       const pathEvent =
         (next._tag === "NetworkChanged" && next.network === "online") ||
         (next._tag === "Wakeup" && next.reason === "network-changed");
@@ -870,7 +908,7 @@ export function makeConnectedLeaseMonitor<
         // A race dialing over the network that went away: stop it. Its release closes a
         // replacement that was not handed off yet; one already handed off is adopted.
         if (yield* stopRace) return true;
-        if (offlineProbe === undefined) yield* startOfflineProbe;
+        if (offlineProbe === undefined && !parked) yield* startOfflineProbe;
         continue;
       }
       if (active && mayReplace(next) && (yield* currentNetwork) !== "offline") {
@@ -888,8 +926,8 @@ export function makeConnectedLeaseMonitor<
       // While the offline probe runs, a second in-band probe would only be ignored.
       const timeout =
         active && offlineProbe === undefined ? probeTimeoutFor(next, routeKind) : undefined;
-      if (active && startsResumeRace(next) && (yield* currentNetwork) !== "offline") {
-        const networkMoved = pathEvent;
+      if (active && (startsResumeRace(next) || parkedReturn) && (yield* currentNetwork) !== "offline") {
+        const networkMoved = pathEvent || parkedReturn;
         if (race !== undefined && networkMoved && raceIsWake && raceFromNetwork) {
           // A further path event during a race a path event started: the same move reported again (network back
           // online, then the wakeup sent once the tunnel eviction settled; a debounced re-read), or a second move.
