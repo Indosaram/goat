@@ -29,6 +29,7 @@ import * as Tracer from "effect/Tracer";
 import type { ConnectionCatalogEntry, ConnectionRoute } from "./catalog.ts";
 import * as Connectivity from "./connectivity.ts";
 import * as ConnectionDriver from "./driver.ts";
+import { isHostCredentialRefusal } from "./errors.ts";
 import {
   type ConnectionAttemptError,
   type ConnectionFailure,
@@ -1294,6 +1295,15 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   const waitForSignal = Queue.take(signals).pipe(
     Effect.repeat({ while: (next) => next._tag === "BetterRouteAvailable" }),
   );
+  // A path or foreground notification cannot restore a revoked phone credential.
+  // Preserve explicit connect, disconnect, retry and identity changes.
+  const waitForPenAccessChange = waitForSignal.pipe(
+    Effect.repeat({
+      while: (next) =>
+        next._tag === "NetworkChanged" ||
+        (next._tag === "Wakeup" && next.reason !== "credentials-changed"),
+    }),
+  );
 
   const run = Effect.fnUntraced(function* () {
     let failureCount = 0;
@@ -1426,7 +1436,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         const blockedWait =
           error.reason === "configuration" && error.localProxyUnavailable === true
             ? waitForRetrySignal(LOCAL_PROXY_RECHECK_MS)
-            : waitForSignal;
+            : target._tag === "Goat2PenConnectionTarget" && isHostCredentialRefusal(error)
+              ? waitForPenAccessChange
+              : waitForSignal;
         handleSignal(yield* blockedWait);
         continue;
       }

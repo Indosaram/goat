@@ -11,7 +11,8 @@ import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 import type { ConnectionRoute } from "./catalog.ts";
 import type * as ConnectionDriver from "./driver.ts";
-import type { ConnectionTarget, NetworkStatus } from "./model.ts";
+import type { ConnectionBlockedError, ConnectionTarget, NetworkStatus } from "./model.ts";
+import { isHostCredentialRefusal } from "./errors.ts";
 import { loopbackBudget } from "./loopbackHost.ts";
 import { connectionRouteId, connectionRouteKind, type ConnectionRouteKind } from "./routes.ts";
 import type { SupervisorSignal } from "./supervisor.ts";
@@ -354,6 +355,12 @@ export function makeConnectedLeaseMonitor<
               );
               return "replaced" as ResumeRaceOutcome;
             }
+            // The same machine and phone identity back both sockets. An explicit refusal on
+            // the new path ends the old lease too. A timeout or a restart proves no such thing.
+            const failure = Option.getOrUndefined(Exit.findErrorOption(event.exit));
+            if (isPenTarget && failure?._tag === "ConnectionBlockedError" && isHostCredentialRefusal(failure)) {
+              return yield* Effect.fail(failure);
+            }
             return settle(oldResult ?? (yield* joinOldAlone));
           }
         }),
@@ -381,7 +388,13 @@ export function makeConnectedLeaseMonitor<
             Effect.timeout(REPLACEMENT_OPEN_TIMEOUT),
             Effect.exit,
           );
-          if (Exit.isFailure(opened)) return "failed" as UpgradeOutcome;
+          if (Exit.isFailure(opened)) {
+            const failure = Option.getOrUndefined(Exit.findErrorOption(opened));
+            if (isPenTarget && failure?._tag === "ConnectionBlockedError" && isHostCredentialRefusal(failure)) {
+              return yield* Effect.fail(failure);
+            }
+            return "failed" as UpgradeOutcome;
+          }
           const connection = opened.value;
           if ((yield* readPenPath(connection)) !== "direct") return "not-better" as UpgradeOutcome;
           // The idle check and the handover run as one step, so no request starts on the relay session between them.
@@ -488,7 +501,7 @@ export function makeConnectedLeaseMonitor<
     }
     let replacement: Fiber.Fiber<boolean> | undefined;
     let replacementFrames: number | undefined;
-    let race: Fiber.Fiber<ResumeRaceOutcome> | undefined;
+    let race: Fiber.Fiber<ResumeRaceOutcome, ConnectionBlockedError> | undefined;
     /** The race in flight was started by a wake (foreground return, network change), not by an unanswered request. */
     let raceIsWake = false;
     /** The race in flight was started by a path event (network back online, or the network-changed wakeup). */
@@ -541,7 +554,7 @@ export function makeConnectedLeaseMonitor<
     /** A direct candidate arrived while an upgrade dialed: that dial may predate it, so probe again soon. */
     let candidateDuringUpgrade = false;
     let upgradeTimer: Fiber.Fiber<void> | undefined;
-    let upgrade: Fiber.Fiber<UpgradeOutcome> | undefined;
+    let upgrade: Fiber.Fiber<UpgradeOutcome, ConnectionBlockedError> | undefined;
     const scheduleUpgrade = (delayMs: number) =>
       Effect.gen(function* () {
         if (!upgradable) return;
