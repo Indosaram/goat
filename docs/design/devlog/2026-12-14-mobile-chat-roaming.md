@@ -159,3 +159,34 @@ Mobile typecheck, changed-file Oxlint, the OXC compiler audit (zero bailouts),
 `node scripts/check-discipline.ts 3cf94598073 HEAD` passed.
 
 NOT RUN: simulator, device, actual Keychain, full workspace suites, CI or release.
+
+### Follow-up · refusal before the first proof completes
+
+Review of `e91e8b3c2d8` caught an earlier race missed by the source review of
+`e6938ff380b`. The affected files matched this branch at `8767ffbc053`.
+At `dadf8fc12d1` all six mounted deferred-lookup cases failed at the same point.
+The local file lease was gone on the first refused render.
+
+At `da5de698747` the owner holds the promise started by the original admission
+(`apps/mobile/src/features/goat-bot/useBotDraftRecovery.ts:78-83,110-123`).
+It waits for that result before checking the newly admitted live identity.
+The original Pen lookup starts the machine, index and phone-key reads before
+yielding (`keptSummaryPersistence.ts:102-126,344-371`). The installed display
+resolver still requires a current display lease. Its test uses a temporary
+database and fake secure storage, detaches the prepared route during refusal,
+and proves the original fingerprint can finish while display reads return no
+scopes. Rejection, missing proof, replacement and retirement cannot unlock the old draft.
+
+Observed at `da5de698747` in `apps/mobile`:
+
+```sh
+pnpm exec vp test run --maxWorkers=2 GoatBotScreen.typeWhileLoading GoatBotScreen.draftOwner GoatBotRouteScreen.member useGoatBotDraftAttachments keptSummaryPersistence.test installDisplayCache.test pairedDisplayCache.test offlineRevocation.test revocation-wipe.test connection/platform.test
+pnpm exec vp test run --maxWorkers=2 reactCompilerCoverage.test -t 'compiles src/(features/goat-bot/(keptSummaryPersistence|useBotDraftRecovery)|installDisplayCache|persistence/pairedDisplayCache)\.ts$'
+pnpm typecheck
+```
+
+127 tests passed in 10 files, no skips. Metro compiled the four changed production
+files, with 2,032 unrelated cases filtered out. Typecheck, changed-file Oxlint,
+OXC compiler audit, frontend layers, discipline and diff checks passed.
+
+NOT RUN: additional review rounds, real device or Keychain, simulator, CI and release.
