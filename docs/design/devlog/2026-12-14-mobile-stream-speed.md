@@ -33,3 +33,20 @@ The smaller chat missed the 10x target. A changed reply still needs parsing. Cop
 ## Bot verification follow-up
 
 The integration branch `goat2_speed1214_integration` ran `pnpm --filter @goat/mobile test --maxWorkers=3` starting at `047fe70bea5` (1,108 files, 10,441 tests passed, one skipped). The production code was unchanged during the run. The audit requested explicit tests for stable history when a live reply grows into a table, a live visual or an image, plus attachment, dock, and event action checks. These were added during that run and verified separately on `793be12a480` with the same four focused filters and three workers (85 passed) and mobile typechecking (exit 0). The full run is not proof of the later test additions. Workspace typechecking with two workers, i18n, ratchets and discipline passed on this production tree.
+
+## Long thread follow-up
+
+Integrated `84d6825fe83` at `52cad176408`. The matched native adapter measurements in [the stream report](2026-12-14-mobile-long-thread-stream-perf.md) exclude an earlier probe using a different JS engine and mocked time. The mapper and sender run after the wire and projection. The separate `long-thread-perf.test.tsx:278-314,414-444` replay directly calls feed and presentation helpers on every event, bypassing that native adapter and the React hooks. An initial three-run comparison here went from 985 to 1,096 ms for the live turn. This cannot establish a native regression or a speedup.
+
+A temporary instrumented copy counted 103 identical feed references in 253 updates. The live run occupied both the first and last rows, leaving zero safe boundaries for partial reuse. All 253 updates rebuilt the presentation. The new regression on `52cad176408` observed one item read where no scan was necessary. At `6e8056c9ac9`, an identical immutable feed with matching display state can reuse the whole result. Changes to run status, expanded sets, display, checkpoints, attempts or nodes and anchored messages still invalidate reuse. The cache snapshots the mutable output array and selection inputs. A crossing run with a changed feed still uses the full path.
+
+Observed using the same replay with 28,281 synthetic lines (1,530 loaded), 248 events and five snapshots. In one Vite process, alternate the two versions of `threadActivity.ts` on each pair, discard the first pair, then take the median of five pairs. Only the build and presentation functions vary. Each pair showed lower live time. This measures synthetic work, including waits, outside device rendering.
+
+| ms | 52cad176408 | 6e8056c9ac9 |
+| --- | ---: | ---: |
+| Cold open | 3.95 | 3.33 |
+| 15 older pages | 226.16 | 224.96 |
+| Live turn | 851.37 | 772.69 |
+| Feed work inside the live turn | 231.65 | 157.05 |
+
+The live turn time fell by about 9%. Paging barely changed. The React hooks already avoid some identical inputs, so these gains cannot be added to the native results. The focused `threadActivity threadFeedPresentation ThreadFeed.streaming-memo ThreadFeedNativeAdapter` run passed 104 tests. Mobile typecheck, oxlint and discipline passed. NOT RUN: device qualification of this combined change.
