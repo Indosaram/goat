@@ -332,47 +332,8 @@ describe("evidence that the old socket works", () => {
   );
 });
 
-describe("a short offline", () => {
-  const blip = (options: Parameters<typeof makeHarness>[0] = {}) => {
-    let offline = false;
-    return {
-      setOffline: (value: boolean) => {
-        offline = value;
-      },
-      options: {
-        probe: (session: number) =>
-          session === 1 ? Effect.suspend(() => (offline ? Effect.never : Effect.void)) : Effect.void,
-        replacement: () => virtualDelay("300 millis"),
-        ...options,
-      },
-    };
-  };
-
-  it.effect("a socket that survives a 5 s offline is kept: offline shown, then live again with no dial", () =>
-    Effect.gen(function* () {
-      const network = blip();
-      const h = yield* connectedPen(network.options);
-      network.setOffline(true);
-      yield* h.setNetworkStatus("offline");
-      yield* settle;
-      yield* TestClock.adjust("3 seconds");
-      expect((yield* state(h)).phase).toBe("offline");
-      expect(yield* sessionNumber(h)).toBe(1);
-      yield* TestClock.adjust("2 seconds");
-      network.setOffline(false);
-      yield* h.setNetworkStatus("online");
-      yield* settle;
-      yield* h.wake("network-changed");
-      yield* settle;
-      yield* TestClock.adjust("1 second");
-      // Before: the lease ended at 3 s (session none) and the return dialed a fresh session (generation 2).
-      expect(yield* state(h)).toMatchObject({ phase: "connected", generation: 1 });
-      expect(yield* Ref.get(h.sessionCount)).toBe(1);
-      expect(h.sessions).toEqual([1]);
-    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
-  );
-
-  it.effect("a host truly gone after the offline is shown as failing, never connected", () =>
+describe("hard failures and closed candidates", () => {
+  it.effect("a host truly gone after an offline spell is shown as failing, never connected", () =>
     Effect.gen(function* () {
       const h = yield* connectedPen({
         probe: (session) => (session === 1 ? Effect.never : Effect.void),
@@ -387,49 +348,99 @@ describe("a short offline", () => {
       yield* h.setNetworkStatus("online");
       yield* settle;
       yield* TestClock.adjust(ms(RESUME_SILENT_CUTOVER_MS + 500));
-      const failing = yield* state(h);
-      expect(["connecting", "backoff"]).toContain(failing.phase);
+      expect(["connecting", "backoff"]).toContain((yield* state(h)).phase);
       expect(yield* sessionNumber(h)).toBeUndefined();
       expect(yield* openSessions(h)).toBe(0);
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   );
 
-  it.effect("a parked socket the host closes as revoked is blocked, with no session left", () =>
+  it.effect("a replacement that closed before it took over is never published", () =>
     Effect.gen(function* () {
-      const network = blip();
-      const h = yield* connectedPen(network.options);
-      network.setOffline(true);
-      yield* h.setNetworkStatus("offline");
+      let closeNewest: Effect.Effect<void> = Effect.void;
+      const h = yield* connectedPen({
+        probe: (session) => (session === 1 ? Effect.never : Effect.void),
+        // The replacement authenticates, then its socket closes before the handover.
+        replacement: () => Effect.suspend(() => closeNewest),
+      });
+      closeNewest = h.closeLatestSession(transient("Replacement closed."));
+      yield* h.wake("application-active-long");
       yield* settle;
-      yield* TestClock.adjust("3 seconds");
-      yield* h.closeSession(
+      yield* TestClock.adjust(ms(RESUME_SILENT_CUTOVER_MS + 1_000));
+      // Before: session 2 was published (and connected shown) on a closed socket, then torn down again.
+      expect(h.sessions).not.toContain(2);
+      expect((yield* state(h)).phase).toBe("connected");
+      expect(yield* openSessions(h)).toBe(1);
+    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("an upgrade session that closed before its first idle check keeps the relay session", () =>
+    Effect.gen(function* () {
+      let closeNewest: Effect.Effect<void> = Effect.void;
+      const h = yield* connectedPen({
+        penPath: (session) => (session === 1 ? "relay" : "direct"),
+        upgrade: () => Effect.suspend(() => closeNewest),
+      });
+      closeNewest = h.closeLatestSession(transient("Upgrade closed."));
+      const firstProbe = Math.round(PEN_UPGRADE_SCHEDULE_MS[0] * (1 + PEN_UPGRADE_JITTER));
+      yield* TestClock.adjust(ms(firstProbe + 1_000));
+      expect(yield* Ref.get(h.upgradeCount)).toBe(1);
+      expect(yield* state(h)).toMatchObject({ phase: "connected", generation: 1 });
+      expect(h.sessions).toEqual([1]);
+      expect(yield* Ref.get(h.prepareCount)).toBe(1);
+    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+  );
+
+  it.effect("an old session revoked as its replacement takes over leaves no socket held while blocked", () =>
+    Effect.gen(function* () {
+      let revokeOld: Effect.Effect<void> = Effect.void;
+      const h = yield* connectedPen({
+        probe: (session) => (session === 1 ? Effect.never : Effect.void),
+        replacement: () => Effect.suspend(() => revokeOld),
+      });
+      revokeOld = h.closeSession(
         1,
         new ConnectionBlockedError({ reason: "authentication", hop: "server", detail: "Pairing revoked." }),
       );
+      yield* h.wake("application-active-long");
+      yield* settle;
       yield* TestClock.adjust("1 second");
       expect((yield* state(h)).phase).toBe("blocked");
       expect(yield* sessionNumber(h)).toBeUndefined();
+      // Before: the authenticated replacement stayed open behind the blocked state, waiting to be adopted.
       expect(yield* openSessions(h)).toBe(0);
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   );
 
-  it.effect("a disconnect while parked leaves no session and no socket; a retry dials at once", () =>
+  it.effect("a third path event during the replacement's confirmation needs one more answer before it takes over", () =>
     Effect.gen(function* () {
-      const network = blip();
-      const h = yield* connectedPen(network.options);
-      network.setOffline(true);
-      yield* h.setNetworkStatus("offline");
+      let replacementProbes = 0;
+      const h = yield* connectedPen({
+        // Session 2's first confirmation reply was already queued; it died with the third event.
+        probe: (session) =>
+          session === 1
+            ? Effect.never
+            : session === 2
+              ? Effect.suspend(() => (++replacementProbes === 1 ? virtualDelay("400 millis") : Effect.never))
+              : Effect.void,
+        replacement: () => virtualDelay("300 millis"),
+      });
+      yield* h.wake("network-changed");
       yield* settle;
-      yield* TestClock.adjust("3 seconds");
-      // Retry while parked: dial now (offline ignored), the parked socket goes.
-      yield* h.supervisor.retryNow;
-      yield* TestClock.adjust("1 second");
-      expect(yield* Ref.get(h.prepareCount)).toBe(2);
-      yield* h.supervisor.disconnect;
-      yield* TestClock.adjust("1 second");
-      expect((yield* state(h)).phase).toBe("available");
-      expect(yield* sessionNumber(h)).toBeUndefined();
-      expect(yield* openSessions(h)).toBe(0);
+      yield* TestClock.adjust(ms(RESUME_PROBE_GRACE_MS + 100));
+      // A second path event while the replacement dials: it must confirm with a probe once it connects.
+      yield* h.wake("network-changed");
+      yield* settle;
+      yield* TestClock.adjust("300 millis");
+      expect(replacementProbes).toBe(1);
+      // A third event while that confirmation is out: its queued reply must not let session 2 take over.
+      yield* h.wake("network-changed");
+      yield* settle;
+      yield* TestClock.adjust("500 millis");
+      expect(replacementProbes).toBe(2);
+      yield* TestClock.adjust("5 seconds");
+      expect(h.sessions).not.toContain(2);
+      expect((yield* state(h)).phase).toBe("connected");
+      expect(yield* Ref.get(h.maxOpenSessions)).toBeLessThanOrEqual(2);
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   );
 });
