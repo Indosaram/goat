@@ -16,6 +16,12 @@ vi.mock("./MobileBotChatSwitcher", async (importOriginal) => {
   };
 });
 import { act } from "react";
+import { offlineRevocation } from "../../connection/offlineRevocation";
+import { isComposerAttachmentFileRetained } from "../../lib/composerAttachmentFiles";
+import { ChannelTaskId, type BotProfile } from "@goat2/contracts";
+
+const wipe = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("../../connection/revocation-wipe", () => ({ wipeRevokedEnvironment: wipe }));
 import { clearDisplayData, installDisplayStore } from "../../persistence/pairedDisplayCache";
 import { createMemoryKvBackend } from "../../persistence/hot-shell-store";
 import { bot, list, composer, picker, render, screenSession, setupComposer, typeInto } from "./goatBotScreenTestHarness";
@@ -189,20 +195,31 @@ const localFile = {
   mimeType: "text/plain", sizeBytes: 12,
 };
 
-it.each(["same", "revoked", "logout", "other identity", "no identity", "other thread", "other host", "other chat"])(
+it.each([
+  "same", "permission", "revoked", "logout", "other identity", "no identity",
+  "other thread", "other host", "other chat", "other bot", "other task", "unlisted during proof",
+])(
   "hides a refused draft until verified re-admission (%s)",
   async (outcome) => {
     let identity = ["paired-a"];
+    let checking = false;
+    const proof = Promise.withResolvers<string[]>();
+    const pendingWipe = Promise.withResolvers<void>();
     const stop = installDisplayStore({
       kv: createMemoryKvBackend(), now: Date.now,
-      scopes: async () => identity, seal: async (s) => s, open: async (s) => s,
+      scopes: async () => checking ? proof.promise : identity, seal: async (s) => s, open: async (s) => s,
     });
     setupComposer();
     screenSession.send.mockClear();
     const home = { environmentId: "env", threadId: "main" };
     Object.assign(screenSession, home, { availability: "ready", refusedBy: null, sending: home });
     const view = await render(<GoatBotScreen visible />);
-    const draw = () => view.rerender(<GoatBotScreen visible />);
+    let changed = false;
+    const draw = () => view.rerender(<GoatBotScreen
+      visible
+      {...(changed && outcome === "other task" ? { taskId: ChannelTaskId.make("changed") } : {})}
+      main={changed && outcome === "other bot" ? { botId: "other" } as BotProfile : null}
+    />);
     const box = () => view.container.querySelector<HTMLInputElement>('[aria-label="Message GOAT Bot"]')!;
     const files = () => view.container.querySelector('[aria-label="Attachments"]');
     const press = (label: string) => act(async () => {
@@ -211,24 +228,35 @@ it.each(["same", "revoked", "logout", "other identity", "no identity", "other th
     try {
       await typeInto(view.container, "다시 보낼 내용");
       await press("Add to message: Photo Library");
-      await act(async () => picker.settle?.([localFile]));
+      const upload = { ...localFile, fileUri: "file:///documents/old.txt", id: "old", uploadedAttachmentId: "stale" };
+      await act(async () => picker.settle?.([localFile, upload]));
       expect(files()).not.toBeNull();
       await press("Add to message: Photo Library");
       const late = picker.settle;
       composer.canSend = false;
       composer.canType = false;
       Object.assign(screenSession, { environmentId: null, threadId: null, sending: null, availability: "offline", refusedBy: "Home" });
-      await act(async () => clearDisplayData("env", undefined, "connection-refusal"));
+      if (outcome === "permission") {
+        screenSession.refusedBy = null;
+        screenSession.availability = "permission";
+      } else {
+        await act(async () => clearDisplayData("env", undefined, "connection-refusal"));
+      }
       await draw();
       expect(box().readOnly).toBe(true);
       expect(box().value).toBe("");
       expect(files()).toBeNull();
+      expect(isComposerAttachmentFileRetained(localFile.fileUri)).toBe(true);
+      expect(isComposerAttachmentFileRetained(upload.fileUri)).toBe(false);
       await act(async () => late?.([{ ...localFile, id: "late", fileUri: "file:///documents/late.txt" }]));
       if (outcome === "revoked") await act(async () => clearDisplayData("env"));
       if (outcome === "logout") await act(async () => clearDisplayData());
       if (outcome === "other identity") identity = ["paired-b"];
       if (outcome === "no identity") identity = [];
       if (outcome === "other chat") chatTab.current = "other";
+      if (outcome === "other task") screenSession.supportsTaskThreads = true;
+      changed = true;
+      checking = outcome === "unlisted during proof";
       composer.canType = true;
       Object.assign(screenSession, home, { refusedBy: null, availability: "connecting" });
       await draw();
@@ -243,7 +271,21 @@ it.each(["same", "revoked", "logout", "other identity", "no identity", "other th
       Object.assign(screenSession, admitted, { availability: "ready", sending: admitted });
       await draw();
       expect(screenSession.send).not.toHaveBeenCalled();
-      if (outcome === "same") {
+      if (checking) {
+        expect(box().readOnly).toBe(true);
+        wipe.mockReturnValueOnce(pendingWipe.promise);
+        let revocation: Promise<void> | undefined;
+        await act(async () => {
+          revocation = offlineRevocation.refused("env", "fixture-phone");
+          proof.resolve(["paired-a"]);
+        });
+        expect(wipe).toHaveBeenCalledWith("env", "ws-4401");
+        expect(isComposerAttachmentFileRetained(localFile.fileUri)).toBe(false);
+        expect(box().value).toBe("");
+        pendingWipe.resolve();
+        await revocation;
+      }
+      if (outcome === "same" || outcome === "permission") {
         expect(box().value).toBe("다시 보낼 내용");
         expect(files()?.getAttribute("data-count")).toBe("1");
         await press("Send message");
@@ -257,6 +299,7 @@ it.each(["same", "revoked", "logout", "other identity", "no identity", "other th
       await view.unmount();
       stop();
       chatTab.current = null;
+      screenSession.supportsTaskThreads = false;
       setupComposer();
       screenSession.refusedBy = null;
       screenSession.sending = undefined;
