@@ -855,3 +855,26 @@ it("ignores Android standby churn for ten minutes, then recovers on a native-onl
       expect(h.projection().messages.at(-1)?.id).toBe("msg_a_2");
     }),
   ));
+
+it("honors an explicit refusal from a replacement dial while the old path stays silent", () =>
+  run(
+    Effect.gen(function* () {
+      const h = yield* setup;
+      h.silent.add("1");
+      pen.openSocket.mockRejectedValue(
+        Object.assign(new Error("ERR_PEN_REFUSED: ERR_PEN_UNLISTED: no longer listed"), {
+          code: "ERR_PEN_REFUSED",
+        }),
+      );
+      network("CELLULAR");
+      yield* tick(4_000);
+      expect(h.wipeRevoked.mock.calls).toEqual([["machine"]]);
+      expect(yield* h.state).toMatchObject({
+        phase: "blocked",
+        lastFailure: { reason: "permission" },
+      });
+      expect(Option.isNone(yield* SubscriptionRef.get(h.session))).toBe(true);
+      expect(h.hosts.get("1")!.socket.readyState).toBe(3);
+      expect(pen.openSocket).toHaveBeenCalledTimes(2);
+    }),
+  ));
