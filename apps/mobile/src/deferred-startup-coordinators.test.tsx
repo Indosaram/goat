@@ -6,8 +6,6 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { resolveRootStackLocations } from "./root-stack-locations";
 import {
   POST_PAINT_DEFER_MS,
-  resetIdleModulePreloadsForTests,
-  scheduleIdleModulePreload,
   useAfterFirstFrameReady,
   usePostPaintReady,
 } from "./deferred-startup-coordinators";
@@ -141,29 +139,5 @@ describe("Deferred startup scheduling primitives", () => {
       vi.useRealTimers();
       vi.unstubAllGlobals();
     }
-  });
-
-  it("deduplicates and cancels idle module preloads", () => {
-    resetIdleModulePreloadsForTests();
-    const jobs = new Map<number, () => void>();
-    let seq = 0;
-    const req = vi.fn((cb: () => void) => {
-      const id = ++seq;
-      jobs.set(id, cb);
-      return id;
-    });
-    const cancel = vi.fn((id: number) => jobs.delete(id));
-    const loader = vi.fn();
-
-    const stop = scheduleIdleModulePreload("k", loader, req, cancel);
-    stop();
-    expect(cancel).toHaveBeenCalledTimes(1);
-    expect(loader).not.toHaveBeenCalled();
-
-    scheduleIdleModulePreload("k", loader, req, cancel);
-    scheduleIdleModulePreload("k", loader, req, cancel);
-    expect(req).toHaveBeenCalledTimes(2);
-    for (const cb of [...jobs.values()]) cb();
-    expect(loader).toHaveBeenCalledTimes(1);
   });
 });

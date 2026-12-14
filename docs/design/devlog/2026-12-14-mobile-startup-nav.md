@@ -113,4 +113,4 @@ All commands run on the final working tree after Neon R1 fixes (and independentl
 3. **Merge note against newer `origin/goat2`:** When integration merges `origin/goat2` (`22ac3c23eeb` / `#6027`), preserve `penTransportLaunch()` in `apps/mobile/src/App.tsx`.
 4. **Non-blocking Neon R2 P2/P3 polish items (follow-up):**
    - P2: Conditional mount of `WorkspaceInspectorPane` in `apps/mobile/src/features/layout/AdaptiveWorkspaceLayout.tsx` starts `inspectorProgress` at `1`, skipping the initial `0 -> 1` opacity/translateX fade-in when opened (width still animates).
-   - P3: `scheduleIdleModulePreload` / `resetIdleModulePreloadsForTests` in `apps/mobile/src/deferred-startup-coordinators.tsx` duplicate `apps/mobile/src/features/workspace/workspace-tab-preload.ts` and can be unified later; `useDeferredAppServices` in `App.tsx` can receive a dedicated direct unit test.
+   - Integration removed the unused duplicate idle scheduler and its test. The Android workspace scheduler remains covered by `deferred-workspace-parts.test.ts`.
