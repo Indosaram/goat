@@ -528,7 +528,9 @@ export function makeConnectedLeaseMonitor<
     // arriving meanwhile cannot cancel it. If the socket stays silent while the device still
     // reports offline, the lease ends instead of showing connected until the silence watchdog.
     let offlineProbe: Fiber.Fiber<ProbeResult> | undefined;
+    let retryOnOfflineSilence = false;
     const startOfflineProbe = Effect.gen(function* () {
+      retryOnOfflineSilence = false;
       yield* Ref.set(probeUnanswered, true);
       offlineProbe = yield* Effect.forkChild(
         lease.session.probe.pipe(
@@ -770,9 +772,9 @@ export function makeConnectedLeaseMonitor<
         // A probe that failed because the socket is closing leaves the decision to its close
         // event (and close code), as in the resume race.
         if (event.result === "failed") continue;
-        // Ends without resetting retry, so the supervisor shows offline and dials again only
-        // once the network returns (a reset would make it ignore offline and dial at once).
-        if ((yield* currentNetwork) === "offline" && (yield* isActiveSocket)) return false;
+        // Only a long return that this probe consumed can override the offline report.
+        // The next lease starts with a fresh probe and no such override.
+        if ((yield* currentNetwork) === "offline" && (yield* isActiveSocket)) return retryOnOfflineSilence;
         continue;
       }
       if (event._tag === "RequestUnanswered") {
@@ -897,6 +899,16 @@ export function makeConnectedLeaseMonitor<
             frames,
           }),
         );
+      }
+      // The platform may deliver this wake after tunnel eviction, while the offline check
+      // is already running. Preserve its deadline and let an answering socket stay live.
+      if (
+        active && isPenTarget && next._tag === "Wakeup" &&
+        next.reason === "application-active-long" && (yield* currentNetwork) === "offline"
+      ) {
+        if (offlineProbe === undefined) yield* startOfflineProbe;
+        retryOnOfflineSilence = true;
+        continue;
       }
       // While the offline probe runs, a second in-band probe would only be ignored.
       const timeout =
