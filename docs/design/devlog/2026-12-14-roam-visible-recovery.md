@@ -57,8 +57,9 @@ stranded, and battery and the recovery tail are proven no worse. Explicit revoca
   skips "connecting" while the device reports offline; the next loop shows offline and dials only once the network
   returns, as before. No change to dials, probes, timers or recovery (both simulator scenarios identical). Primary
   targets never report offline, so they are unchanged.
-- Upgrade work examined, not changed: 94 of 98 upgrade dials in the roam scripts are the 2 s probe after a
-  network-changed wakeup on a relay lease the race kept (54 on Wi-Fi, 40 on cellular): Part 8 TS-4. Client-runtime
+- Upgrade work examined, not changed: with V1 applied, 94 of its 98 upgrade dials in the roam scripts were the 2 s
+  probe after a network-changed wakeup on a relay lease the race kept (54 on Wi-Fi, 40 on cellular); the retained head
+  makes 86 upgrade dials (24/21/13/28), of the same kind: Part 8 TS-4. Client-runtime
   cannot tell cellular noise from a move that opened a direct route; the platform knows the interface type
   (`apps/mobile/src/connection`, sibling lane).
 - The 23 visible interruptions on the roam scripts are real offline spells of over 3 s: offline is shown while the
@@ -68,7 +69,7 @@ stranded, and battery and the recovery tail are proven no worse. Explicit revoca
 
 ## Verification Proofs
 Paired long-offline scenario (`roamSimulation.test.ts` "long offline spells", printed; 40 spells of 3.5-8 s per
-seed, half killing the socket, half moving networks), seeds 1-4:
+seed; over the 160 spells 79 killed the socket, and 42 of those moved to the other network), seeds 1-4:
 
 | metric | 41fa0c973c (= retained head) | V1 (rejected) |
 |---|---|---|
@@ -88,7 +89,7 @@ retained head; the 5000 ms case (the lease already ended) passes at both.
 
 Gates on the retained head (code of 8ac963e02f): `packages/client-runtime` 414 files / 4846 tests passed; `apps/mobile`
 src/connection 45 files / 405 passed, 1 skipped; `pnpm -r typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets` exit 0;
-check-discipline from 41fa0c973c 0 findings. Net diff against 41fa0c973c: `supervisor.ts` (+7/-1), one focused test group,
+check-discipline from 41fa0c973c 0 findings. Net diff against 41fa0c973c: `supervisor.ts` (+6/-1), one focused test group,
 the paired scenario.
 NOT RUN: device or real network toggle, Release Hermes proof (no `apps/mobile` file changed), PR CI (no PR).
 
@@ -98,3 +99,6 @@ NOT RUN: device or real network toggle, Release Hermes proof (no `apps/mobile` f
   outstanding command outliving its timeout, recovery tail unmeasured for dead parked sockets), P2s (session
   generation, registry eviction, backoff while offline). Disposition: V1 rejected and reverted; the paired measurement
   it asked for confirmed the recovery-tail regression.
+- C round 2 on dda0f1dba3, Codex `gpt-6.3-astra` high: APPROVE, no P0/P1 (V1 fully reverted; the V3 change skips only
+  the offline intermediate state; real dials still report progress; blocked and retry-after handling preserved). P3
+  devlog figures corrected in the next commit.
