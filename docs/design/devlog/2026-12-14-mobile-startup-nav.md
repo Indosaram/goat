@@ -29,16 +29,16 @@ Eliminate measurable wasted eager module evaluation, redundant React Navigation 
 
 ### Independent Neon x Neon Audits & Reviews
 
-- **Phase-A Design & Risk Audit (`thr_ab97376c762e13e8302290893f10c8bb`, `antigravity/gemini-4-neon`, `thought_level: high`):**
+- **Phase-A Design & Risk Audit:**
   - Caught that Android cold-launch default tab is `"threads"` (not `"bots"`), so `BotsTabScreen` is the non-initial tab on Android and requires idle warmup (`workspace-tab-preload.ts`).
   - Confirmed `HomeRouteScreen` must remain synchronous (no `AfterFirstPaint` wrapper) so `holdLaunchSplashForHomeRows` runs in `useLayoutEffect` on iPad/Duo/Android split-view before `ActiveSplashScreenCoordinator`.
   - Confirmed Android fold/unfold (`usesSplitView` toggle) must preserve JSX depth around `{children}`, and iOS `renderWorkspaceTab` must memoize on exact snapshot deps (not empty-dep refs) so retained UIKit stacks stay isolated.
   - Confirmed 1-frame rAF deferral preserves cold notification responses (`getLastNotificationResponseAsync`) and quick actions (`QuickActions.initial`).
-- **Regression Review Round 1 (`thr_2b7f25b6c3a518e79dae2dc9b2bc4a6a`, `antigravity/gemini-4-neon`, `thought_level: high`) — Verdict: FAIL (3 P0s):**
+- **Regression Review Round 1 — Verdict: FAIL (3 P0s):**
   - Caught `frontend-layer-violations` (`52/0`) from newly introduced cross-feature barrel files and `require(...) as typeof import(...)` double-counting import sites in `scripts/check-frontend-layers.py`.
   - Caught `mobile-file-lines-over-1000` (`27/26`) from `AdaptiveWorkspaceLayout.tsx` growing to 1,236 lines.
   - Caught `keptSummaryPersistence.test.tsx` failing/hanging due to CJS `require()` inside `deferred-layout-parts.ts` bypassing Vitest `vi.mock`.
-- **Regression Review Round 2 (`thr_2b7f25b6c3a518e79dae2dc9b2bc4a6a`, `antigravity/gemini-4-neon`, `thought_level: high`, continued) — Verdict: PASS:**
+- **Regression Review Round 2 — Verdict: PASS:**
   - Verified all 3 Round 1 P0 blockers resolved, zero out-of-scope edits, `frontend-layer-violations: 0/0`, `mobile-file-lines-over-1000: 26/26`, React Compiler `0` bailouts across all 13 modified/added production files, and all targeted suites green.
 
 ## Decisions
@@ -86,7 +86,7 @@ Eliminate measurable wasted eager module evaluation, redundant React Navigation 
 
 ## Verification Proofs
 
-All commands run on the final working tree after Neon R1 fixes (and independently re-checked in Neon R2 `thr_2b7f25b6c3a518e79dae2dc9b2bc4a6a`):
+All commands run on the final working tree after Neon R1 fixes (and independently re-checked in Neon R2):
 
 - `scripts/disk-preflight.sh` -> exit `0` (`disk-preflight: ok`, `dev-machine-check: ok`)
 - `python3 scripts/check-frontend-layers.py` -> exit `0` (`6506 files, 13758 cross-unit imports, 835 allowlisted, 0 new, 0 with more sites, 0 stale, 0 added to the allowlist`)
@@ -94,7 +94,7 @@ All commands run on the final working tree after Neon R1 fixes (and independentl
 - `pnpm lint:oxlint` -> exit `0` (`Found 0 warnings and 0 errors.` across `12,519` files)
 - `pnpm check:ratchets` -> exit `0` (`mobile-file-lines-over-1000: 26/26`, `frontend-layer-violations: 0/0`, `frontend-layer-allowlist: 1926/1926`, `mobile-unsafe-dynamic-imports: 1/1`, `audit-unwired-seams`: PASS)
 - `pnpm --filter @goat/mobile test --maxWorkers=3 src/features/goat-bot/keptSummaryPersistence.test.tsx src/features/home/ThreadsTabLive.test.tsx src/features/layout/ src/features/workspace/ src/startupModuleGraph.test.ts src/deferred-startup-coordinators.test.tsx src/deferredAppRoot.test.tsx src/AppProviders.test.tsx src/draft-route-flow.test.ts src/installDisplayCache.test.ts src/dependency-graph.test.ts src/reactCompilerCoverage.test.ts src/hermesRuntimeSafety.test.ts src/freezeGuard.test.ts src/lib/appLinking.test.ts src/lib/coldPairingLink.test.ts` -> exit `0` (`58 passed (58)` test files, `2541 passed (2541)` tests, `0` failures, `0` skips)
-- Independent Neon R2 (`thr_2b7f25b6c3a518e79dae2dc9b2bc4a6a`) additionally ran:
+- Independent Neon R2 additionally ran:
   - `node scripts/react-compiler-bailouts.ts` on all 13 touched/added production files -> `CLEAN` (`0 bailout(s) in 13 file(s)`)
   - `vp test run --maxWorkers=2 src/features/agent-awareness/ src/features/shortcuts/ src/state/composerCameraRecovery.test.ts` -> `22 files / 180 tests passed`
   - `vp test run --maxWorkers=2 src/features/home/HomeRouteScreen.apk.test.tsx src/features/settings/scheduled-task-editor-state.test.ts src/splash-screen-coordinator.test.tsx` -> passed
