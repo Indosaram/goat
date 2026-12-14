@@ -57,7 +57,7 @@ data class FeedRow(
     if (name == FeedLane.TEXT) copy(text = lane) else copy(output = lane)
 
   fun string(key: String): String? = fields[key]?.string
-  fun bool(key: String): Boolean = fields[key]?.bool ?: false
+  fun bool(key: String): Boolean? = fields[key]?.bool
   fun number(key: String): Double? = fields[key]?.number
 }
 

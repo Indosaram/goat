@@ -566,7 +566,7 @@ class MarkdownHolder(host: FeedHolderHost, private val kind: FeedKind) : FeedHol
         drawable.setColor(currentTheme.userBubbleColor)
         bubbleTheme = currentTheme
       }
-      val nextAlpha = if (row.bool("pending")) 0.6f else 1f
+      val nextAlpha = if (row.bool("pending") == true) 0.6f else 1f
       if (bubble.alpha != nextAlpha) bubble.alpha = nextAlpha
     }
     val palette = when (kind) {
@@ -1028,7 +1028,7 @@ class CardHolder(host: FeedHolderHost, private val kind: FeedKind) : FeedHolder(
         } else if (approvalCommand!!.visibility != View.GONE) {
           approvalCommand!!.visibility = View.GONE
         }
-        val resolved = row.bool("resolved")
+        val resolved = row.bool("resolved") == true
         val nextAlpha = if (resolved) 0.6f else 1f
         if (card.alpha != nextAlpha) card.alpha = nextAlpha
         val buttonsRow = approvalButtonsRow!!
@@ -1112,7 +1112,7 @@ class CardHolder(host: FeedHolderHost, private val kind: FeedKind) : FeedHolder(
         }
         subSteer?.let { s ->
           val steer = row.string("steerLabel")
-          if (row.bool("canSteer") && steer != null) {
+          if (row.bool("canSteer") == true && steer != null) {
             s.text = steer
             if (s.visibility != View.VISIBLE) s.visibility = View.VISIBLE
           } else if (s.visibility != View.GONE) {

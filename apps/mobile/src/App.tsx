@@ -93,6 +93,7 @@ import { NativeLayoutMetricsProvider } from "./native/native-layout-metrics";
 import { attachRootNavigation, rootNavigationRef as navigationRef } from "./lib/rootNavigation";
 import { pruneNewTaskFlowStates } from "./features/threads/new-task-flow-state";
 import { installMobilePerfHarness } from "./perf/perfHarness";
+import { penTransportLaunch } from "./connection/penTransportSwitch";
 import "../global.css";
 
 if (process.env.EXPO_PUBLIC_SHOWCASE === "1") {
@@ -105,6 +106,8 @@ void SplashScreen.preventAutoHideAsync().catch(() => {});
 void hydrateWorkspaceSelections();
 // Attach the session tracer before the navigation container mounts.
 installMobilePerfHarness();
+// Freeze the experimental mobile Pen transport selection once per launch (default "go").
+penTransportLaunch();
 
 // Android cold pairing links wait for the navigator before opening the Pair sheet (#5634).
 const coldLinks = createColdLinkDeferral({
