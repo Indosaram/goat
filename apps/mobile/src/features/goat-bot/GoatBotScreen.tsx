@@ -560,10 +560,10 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const streamingKey = [...session.streamingReplyIds].join("\n");
   const streaming = useMemo(() => new Set(streamingKey.split("\n")), [streamingKey]);
   const focusDivider = unread.focusDivider;
-  const canSend = session.canSend;
+  const { canSend, sendGeneration } = session;
   const listExtraData = useMemo(
-    () => ({ accent, canSend, eventsKey, focusDivider, streamingKey, workspaceRoot }),
-    [accent, canSend, eventsKey, focusDivider, streamingKey, workspaceRoot],
+    () => ({ accent, canSend, sendGeneration, eventsKey, focusDivider, streamingKey, workspaceRoot }),
+    [accent, canSend, sendGeneration, eventsKey, focusDivider, streamingKey, workspaceRoot],
   );
   const renderItem = useCallback(
     ({ item }: { item: GoatBotChatItem }) => {
@@ -1156,6 +1156,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           />
         </View>
         <GoatBotComposerPane
+          key={session.refusedBy == null ? "composer" : "refused"}
           ref={composerPaneRef}
           title={title}
           visible={props.visible}

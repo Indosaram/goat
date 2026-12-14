@@ -107,7 +107,17 @@ it("keeps typing and selection in the confirmed chat through a warm reconnect wi
     expect(view.container.querySelector("[data-row]")).toBe(row);
     expect(list.scrollToEnd).not.toHaveBeenCalled();
     expect(screenSession.send).not.toHaveBeenCalled();
+    composer.canSend = false;
+    composer.canType = false;
+    screenSession.sending = null;
+    screenSession.availability = "offline";
+    screenSession.refusedBy = "env";
+    await view.rerender(<GoatBotScreen visible />);
+    expect(box().value).toBe("");
+    expect(box().readOnly).toBe(true);
   } finally {
+    screenSession.refusedBy = null;
+    screenSession.availability = "ready";
     await view.unmount();
     setupComposer();
     screenSession.rows = [];

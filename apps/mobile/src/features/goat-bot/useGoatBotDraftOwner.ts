@@ -29,7 +29,7 @@ export function useGoatBotDraftOwner(
 }
 
 /**
- * The owner's generation, and whether the draft already belongs to a resolved destination. Until it does (a bot entered
+ * The owner's generation and last confirmed destination. Until it does (a bot entered
  * while its session still connects), the first destination that resolves adopts the draft, so text typed before then
  * can only ever go to this bot. Once one is known, a later, different one drops the draft (see above).
  */

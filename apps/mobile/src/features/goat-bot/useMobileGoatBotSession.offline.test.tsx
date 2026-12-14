@@ -403,3 +403,20 @@ it("keeps keptWork across offline -> connected while listBotThreads is pending, 
   expect(view.session.keptWork).toBeNull();
   await botSessions.disposeMobileGoatBotEnvironment(a);
 });
+
+it("drops send authority immediately if a refusal arrives before transport teardown", async () => {
+  const env = EnvironmentId.make("refused-while-live");
+  harness.environments = [environment(env)];
+  harness.botRef = bot(env);
+  await render();
+  expect(view.session.canSend).toBe(true);
+  harness.environments = [{ ...environment(env), refused: true }];
+  await render();
+  expect(view.session.canSend).toBe(false);
+  expect(view.session.canType).toBe(false);
+  expect(view.session.refusedBy).toBe(env);
+  expect(view.session.threadId).toBeNull();
+  expect(view.session.sendThreadId).toBeNull();
+  expect(view.session.onSend("must not queue")).toBe(false);
+  await botSessions.disposeMobileGoatBotEnvironment(env);
+});

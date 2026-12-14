@@ -533,6 +533,7 @@ export function useMobileGoatBotSession(
   const home = useMobileGoatBotHomeMode();
   const environment = pickMobileGoatBotHomeEnvironment(home.environments, home.botRef, home.pickedEnvironmentId);
   const environmentId = environment?.environmentId ?? null;
+  const refused = environment?.refused === true;
   // The computer the bot belongs to even while this device does not list it.
   const savedEnvironmentId = home.botRef?.environmentId ?? home.pickedEnvironmentId ?? null;
   const configs = useServerConfigs();
@@ -550,7 +551,7 @@ export function useMobileGoatBotSession(
   const taskId = supportsTaskThreads ? requestedTaskId : null;
   const taskInputRefused = taskId != null && !canIngestTask;
   const threads = useEnvironmentQuery(
-    environmentId !== null && environment?.connected && supportsTaskThreads
+    environmentId !== null && environment?.connected && !refused && supportsTaskThreads
       ? channelEnvironment.listBotThreads({
           environmentId,
           input: member === null ? {} : { botId: member.botId },
@@ -604,7 +605,7 @@ export function useMobileGoatBotSession(
   const savePreferences = useAtomSet(updateMobilePreferencesAtom);
   const getSnapshot = () => (environmentId === null ? undefined : sessions.get(environmentId));
   const session = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
-  const connected = environment?.connected === true;
+  const connected = environment?.connected === true && !refused;
   const capable = environment?.supportsChannelLedger === true;
   const selection = home.home;
   const homeKey = !selection.supported
@@ -617,6 +618,7 @@ export function useMobileGoatBotSession(
   const connectionKey =
     connected && capable ? goatBotSessionKey({ environmentId, generation, homeKey }) : null;
   const canOperate =
+    !refused &&
     canEnsure &&
     canIngest &&
     homeReady &&
@@ -657,6 +659,7 @@ export function useMobileGoatBotSession(
       !sessions.has(environmentId) ||
       machine !== previous.machine ||
       notHome !== previous.notHome ||
+      (refused && previous.history !== null) ||
       previous.connected !== connected ||
       previous.canOperate !== canOperate
     ) {
@@ -666,7 +669,8 @@ export function useMobileGoatBotSession(
         notHome,
         connected,
         canOperate,
-        bot: machine === previous.machine ? previous.bot : null,
+        history: refused ? null : previous.history,
+        bot: machine === previous.machine && !refused ? previous.bot : null,
       };
       update(environmentId, current);
     }
@@ -688,7 +692,7 @@ export function useMobileGoatBotSession(
       notHome = false,
     ) => {
       const latest = sessions.get(environmentId);
-      if (!latest) return;
+      if (!latest || latest.queue !== current.queue) return;
       const liveConnection = appAtomRegistry.get(environmentCatalog.stateAtom(environmentId));
       const selected = selectedDestination.current;
       const liveConnectionKey =
@@ -759,6 +763,7 @@ export function useMobileGoatBotSession(
   }, [
     environmentId,
     connected,
+    refused,
     connectionKey,
     canOperate,
     canEnsure,
@@ -788,7 +793,7 @@ export function useMobileGoatBotSession(
     history.homeKey === homeKey &&
     home.botRef?.environmentId === environmentId &&
     history.savedThreadId === home.botRef?.threadId;
-  const bot = confirmedBot ?? (waitingForConfirmation ? history.bot : home.botRef);
+  const bot = refused ? null : (confirmedBot ?? (waitingForConfirmation ? history.bot : home.botRef));
   const threadRef = useMemo(
     () => (visible && bot ? scopeThreadRef(bot.environmentId, bot.threadId) : null),
     [visible, bot],
@@ -822,7 +827,7 @@ export function useMobileGoatBotSession(
   // The shell watch above stays on the main bot; a member's state comes from its profile.
   // A member answers only through its own environment's session.
   const memberActive =
-    member !== null && member.state !== "deleted" && member.environmentId === environmentId;
+    !refused && member !== null && member.state !== "deleted" && member.environmentId === environmentId;
   const memberThreadId = member?.sessionThreadId ?? null;
   // oxlint-disable-next-line goat/react-effect-budget -- Publish the member's state to the environment's send queue, which outlives this screen.
   useEffect(() => {
@@ -830,13 +835,13 @@ export function useMobileGoatBotSession(
       markMobileGoatBotMember(environmentId, memberThreadId, memberActive);
   }, [environmentId, memberThreadId, memberActive]);
   // A chat tab (#4246) is the same bot on another thread: it shows, visits and sends there.
-  const chatActive = member === null || memberActive;
+  const chatActive = !refused && (member === null || memberActive);
   // oxlint-disable-next-line goat/react-effect-budget -- Publish the open chat tab to the environment's send queue, as the member's thread above.
   useEffect(() => {
     if (environmentId !== null && chatThreadId !== null)
       markMobileGoatBotMember(environmentId, chatThreadId, chatActive);
   }, [environmentId, chatThreadId, chatActive]);
-  const sessionTarget = member === null ? bot : memberBotTarget(member, bot);
+  const sessionTarget = refused ? null : member === null ? bot : memberBotTarget(member, bot);
   const target =
     sessionTarget === null || chatThreadId === null
       ? sessionTarget
@@ -877,7 +882,7 @@ export function useMobileGoatBotSession(
     historyRef === null ? NO_HISTORY_ERROR : environmentThreadDetails.errorAtom(historyRef),
   );
   const queue = session?.queue;
-  const allPending = session?.pending ?? EMPTY_PENDING;
+  const allPending = refused ? EMPTY_PENDING : (session?.pending ?? EMPTY_PENDING);
   // A GOAT 2 host can show a send's row before its receipt names the row's input id. The host's
   // projection of these same items records the send's key (its idempotency key), so the bubble
   // leaves on the render that shows the row.
@@ -893,7 +898,7 @@ export function useMobileGoatBotSession(
     [historyEnvironmentId, historyThreadId, allPending, visibleTurnItems, historyProjection],
   );
   useEffect(() => {
-    if (!visible || !queue) return;
+    if (!visible || !queue || historyEnvironmentId !== environmentId) return;
     const keys = new Set<string>(hostShownKeys);
     for (const { item } of visibleTurnItems) {
       if (item.type !== "user_message") continue;
@@ -902,7 +907,7 @@ export function useMobileGoatBotSession(
       if (presentation?.clientKey) keys.add(presentation.clientKey);
     }
     queue.acknowledge(keys);
-  }, [visible, queue, visibleTurnItems, hostShownKeys]);
+  }, [visible, queue, visibleTurnItems, hostShownKeys, historyEnvironmentId, environmentId]);
   // The bot's work list (its home sheet and known task ids) follows its own conversation, main
   // bot and members alike; a streaming answer does not refetch it.
   const workRevision = useMemo(
@@ -1011,7 +1016,9 @@ export function useMobileGoatBotSession(
           botRef: home.botRef,
           ensure,
         });
-  const refusedBy = goatBotRefusedBy(resolved);
+  const refusedBy = refused
+    ? (environment.label ?? environment.environmentId)
+    : goatBotRefusedBy(resolved);
   const targetEnvironment =
     resolved.kind === "offline" || resolved.kind === "home_offline"
       ? home.environments.find((entry) => entry.environmentId === resolved.environmentId)
@@ -1026,14 +1033,12 @@ export function useMobileGoatBotSession(
     capable &&
     (taskInputRefused || (!sessionPending && (!canEnsure || !canIngest)));
   const availability: GoatBotAvailability["kind"] | "permission" =
-    home.prefsLoading === true
-      ? "connecting"
-      : transportConnecting
+    refusedBy !== null
+      ? (resolved.kind === "home_offline" ? "home_offline" : "offline")
+      : home.prefsLoading === true || transportConnecting
         ? "connecting"
-        : resolved.kind === "ready" || resolved.kind === "connecting"
-          ? permissionDenied
-            ? "permission"
-            : resolved.kind
+        : permissionDenied && (resolved.kind === "ready" || resolved.kind === "connecting")
+          ? "permission"
           : resolved.kind;
   const canSend =
     visible &&
@@ -1066,7 +1071,7 @@ export function useMobileGoatBotSession(
   // before a delayed native submit can be mistaken for a new offline message.
   const sendThreadId = sendBot?.threadId;
   const sendOwner = useMemo(
-    () => canSend ? { connectionKey, sendThreadId, taskId, queue } : null,
+    () => (canSend ? { connectionKey, sendThreadId, taskId, queue } : null),
     [canSend, connectionKey, sendThreadId, taskId, queue],
   );
   const liveOwner = useRef(sendOwner);
@@ -1220,6 +1225,7 @@ export function useMobileGoatBotSession(
     turnsWaiting,
     canSend,
     canType,
+    sendGeneration: canSend ? connectionKey : null,
     /** Null when this server's GOAT Bot cannot take files. */
     attachmentSupport,
     availability,

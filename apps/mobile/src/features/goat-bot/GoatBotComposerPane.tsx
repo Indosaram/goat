@@ -175,7 +175,13 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
     setText(next);
     setReplacement((current) => ({ revision: current.revision + 1, keepsTyping }));
   }, []);
-  const clearSent = useCallback(() => replaceText("", true), [replaceText]);
+  // Return and a tap can both arrive before React commits the clear. Only consume
+  // the revision on acceptance, so a refused attempt can still be retried.
+  const consumedRevision = useRef(-1);
+  const clearSent = () => {
+    consumedRevision.current = replacement.revision;
+    replaceText("", true);
+  };
   const replacePrompt = useCallback((prompt: string) => replaceText(prompt), [replaceText]);
   const inputRef = useRef<ComposerEditorHandle>(null);
   const pendingFocusCaret = useRef<number | null>(null);
@@ -214,7 +220,8 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
   const draftOwner = draftOwnerState.generation;
   // Only a confirmed send target owns a draft. While it reconnects, the displayed
   // history may prove we are still editing that draft, but never enables Send.
-  const sameHistory = props.connecting === true &&
+  const sameHistory =
+    props.connecting === true &&
     draftOwnerState.destination === JSON.stringify([historyEnvironmentId, threadId]);
   const editable = canSend || (canType && (draftOwnerState.destination === null || sameHistory));
   const files = useGoatBotDraftAttachments(visible, draftOwner);
@@ -316,7 +323,7 @@ export const GoatBotComposerPane = memo(function GoatBotComposerPane(
   const messageTooLarge = outgoingBytes > GOAT_BOT_MAX_MESSAGE_BYTES;
   const outgoingSizeKB = messageTooLarge ? Math.ceil(outgoingBytes / 1024) : 0;
   const send = () => {
-    if (messageTooLarge) return;
+    if (!canSend || messageTooLarge || consumedRevision.current >= replacement.revision) return;
     const target = answering.target;
     if (target !== null) {
       if (answerBlockedByFiles) return;
