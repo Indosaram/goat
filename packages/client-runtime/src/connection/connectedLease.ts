@@ -131,7 +131,7 @@ export function makeConnectedLeaseMonitor<
    * A Pen lease whose socket went silent while the device reports offline: publish no session and show offline (what
    * consumers see when the lease ends), but keep the socket inside the lease. Without it the lease ends.
    */
-  readonly parkOffline?: (lease: Lease) => Effect.Effect<void>;
+  readonly parkOffline?: (lease: Lease) => Effect.Effect<boolean>;
   /** A kept lease's socket answered a probe sent after the network returned: publish the same session again. */
   readonly resumeParked?: (lease: Lease) => Effect.Effect<void>;
   /**
@@ -783,10 +783,7 @@ export function makeConnectedLeaseMonitor<
           // A Pen socket often survives a short offline spell (a lift, a weak access point): show offline and publish
           // no session, as an ended lease does, but keep the socket. The network's return races it; its close or the
           // silence watchdog still ends the lease.
-          if (!parked) {
-            parked = true;
-            yield* parkOffline(lease);
-          }
+          if (!parked) parked = yield* parkOffline(lease);
         }
         continue;
       }

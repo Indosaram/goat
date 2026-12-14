@@ -421,13 +421,6 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     [SubscriptionRef.set(session, Option.none()), SubscriptionRef.set(prepared, Option.none())],
     { discard: true },
   );
-  /** Set by an attempt whose lease ended for a held replacement: that attempt leaves its session published. */
-  const handingOver = yield* Ref.make(false);
-  const probeAnswerTimes = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
-  /**
-   * Any other end of an attempt clears its session and closes a replacement still held (an old session's close that
-   * beat the handover, an interruption): a held socket is adopted only through a committed handover.
-   */
   /** A lease kept through an offline spell: what it published, to publish again when its socket answers. */
   let parked:
     | {
@@ -437,6 +430,14 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         readonly state: SupervisorConnectionState;
       }
     | undefined;
+  /** Set by an attempt whose lease ended for a held replacement: that attempt leaves its session published. */
+  const handingOver = yield* Ref.make(false);
+  const probeAnswerTimes = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
+  /**
+   * Any other end of an attempt clears its session and closes a replacement still held (an old session's close that
+   * beat the handover, an interruption): a held socket is adopted only through a committed handover. A kept lease's
+   * record ends with its attempt.
+   */
   const clearLeaseUnlessHandingOver = Effect.sync(() => {
     parked = undefined;
   }).pipe(
@@ -919,7 +920,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
           Option.isNone(published) ||
           published.value !== lease.session
         )
-          return;
+          return false;
         parked = {
           generation: lease.generation,
           session: lease.session,
@@ -928,6 +929,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         };
         yield* clearLease;
         yield* setState(offlineState(yield* Ref.get(intent), lease.generation, current.attempt, null));
+        return true;
       }),
     resumeParked: (lease) =>
       Effect.gen(function* () {
