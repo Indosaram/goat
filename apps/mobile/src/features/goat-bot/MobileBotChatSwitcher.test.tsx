@@ -181,3 +181,16 @@ it("ignores a late open across a host switch, even with matching bot and chat id
   await show(a);
   expect(seen.chat).toBe(tab);
 });
+
+it("keeps a newer selection when an open completes late on the same host", async () => {
+  const one = ThreadId.make("one");
+  const two = ThreadId.make("two");
+  await show({ ...base, chatTabs: [{ threadId: one }, { threadId: two }] });
+  const result = Promise.withResolvers<{ threadId: ThreadId }>();
+  host.run.mockReturnValueOnce(result.promise);
+  await act(async () => seen.tabs!.open());
+  await act(async () => seen.tabs!.select(one));
+  await act(async () => result.resolve({ threadId: two }));
+  expect(seen.chat).toBe(one);
+  expect(seen.tabs?.busy).toBe(false);
+});

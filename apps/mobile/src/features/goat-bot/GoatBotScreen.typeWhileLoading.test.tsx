@@ -60,6 +60,7 @@ it("locks the editor on refusal and permission denial", async () => {
 });
 
 it("keeps typing and selection in the confirmed chat through a warm reconnect without sending", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   setupComposer();
   screenSession.send.mockClear();
   list.scrollToEnd.mockClear();
