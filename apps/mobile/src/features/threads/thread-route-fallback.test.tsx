@@ -146,6 +146,7 @@ import {
   clearComposerDraft,
   composerDraftsAtom,
   getComposerDraftSnapshot,
+  setComposerDraftText,
   useComposerDraft,
 } from "../../state/use-composer-drafts";
 import { ThreadHydratingShell } from "./thread-route-fallback";
@@ -308,6 +309,38 @@ describe("ThreadHydratingShell draft handoff and localization", () => {
       await act(async () => {
         root.unmount();
       });
+    }
+  });
+
+  it.each([true, false])("hands off only the unsent draft while a queue write settles (success %s)", async (success) => {
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    const write = Promise.withResolvers<void>();
+    textInputProps.enqueueThreadOutboxMessage.mockReturnValueOnce(write.promise);
+    try {
+      await act(async () => root.render(
+        <RegistryContext.Provider value={appAtomRegistry}>
+          <ThreadHydratingShell title="Fix CI" environmentId={ENV_ID} threadId={THREAD_ID} />
+        </RegistryContext.Provider>,
+      ));
+      await act(async () => textInputProps.latest?.onChangeText?.("First"));
+      const send = container.querySelector<HTMLButtonElement>('[data-testid="hydrating-composer-send"]')!;
+      await act(async () => { send.click(); send.click(); });
+      const during = getComposerDraftSnapshot(DRAFT_KEY).text;
+      await act(async () => root.render(null));
+      await act(async () => setComposerDraftText(DRAFT_KEY, "Next"));
+      await act(async () => {
+        if (success) write.resolve();
+        else write.reject(new Error("write failed"));
+      });
+      expect(textInputProps.enqueueThreadOutboxMessage).toHaveBeenCalledOnce();
+      expect(during).toBe("");
+      const draft = getComposerDraftSnapshot(DRAFT_KEY).text;
+      expect(draft).toContain("Next");
+      if (success) expect(draft).not.toContain("First");
+      else expect(draft).toContain("First");
+    } finally {
+      await act(async () => root.unmount());
     }
   });
 

@@ -1,7 +1,7 @@
 import { MobileBotTemplateRetry } from "./MobileBotTemplateRetry";
 import { scopeThreadRef } from "@goat2/client-runtime/environment";
 import { BotId, ChannelTaskId, EnvironmentId, MAIN_BOT_ID, RunId, ThreadId } from "@goat2/contracts";
-import { decodeBotAttentionRequest, goatBotName } from "@goat2/client-runtime/goatBot";
+import { decodeBotAttentionRequest, goatBotName, goatBotRefusedText } from "@goat2/client-runtime/goatBot";
 import { useIsFocused, type StaticScreenProps } from "@react-navigation/native";
 import { lazy, Suspense, useEffect } from "react";
 import { Text, View } from "react-native";
@@ -55,7 +55,7 @@ export function GoatBotRouteScreen({
   const seen = focused && active;
   const { botRef, environments } = useMobileGoatBotHomeMode();
   const botId = route.params?.botId;
-  const { member, main, listedBots, missing } = useMobileGoatBotMember(botId, route.params?.rosterEnvironmentId);
+  const { member, main, listedBots, missing, refusedBy } = useMobileGoatBotMember(botId, route.params?.rosterEnvironmentId);
   const taskId = route.params?.taskId;
   const mainChat = !taskId && botId === undefined;
   const preview = useMobileBotPreview(botRef);
@@ -152,9 +152,9 @@ export function GoatBotRouteScreen({
   if (botId !== undefined && member === null)
     return (
       <View className="flex-1 items-center justify-center gap-3 bg-screen px-6">
-        {!missing ? <PerceivedLatencySkeleton variant="conversation-compact" className="max-w-[320px]" /> : null}
+        {!missing && !refusedBy ? <PerceivedLatencySkeleton variant="conversation-compact" className="max-w-[320px]" /> : null}
         <Text className="text-center text-foreground-muted">
-          {missing ? "This bot isn't available." : "Loading…"}
+          {refusedBy ? goatBotRefusedText(refusedBy) : missing ? "This bot isn't available." : "Loading…"}
         </Text>
       </View>
     );

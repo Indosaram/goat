@@ -560,9 +560,10 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
   const streamingKey = [...session.streamingReplyIds].join("\n");
   const streaming = useMemo(() => new Set(streamingKey.split("\n")), [streamingKey]);
   const focusDivider = unread.focusDivider;
+  const { canSend, sendGeneration } = session;
   const listExtraData = useMemo(
-    () => ({ accent, eventsKey, focusDivider, streamingKey, workspaceRoot }),
-    [accent, eventsKey, focusDivider, streamingKey, workspaceRoot],
+    () => ({ accent, canSend, sendGeneration, eventsKey, focusDivider, streamingKey, workspaceRoot }),
+    [accent, canSend, sendGeneration, eventsKey, focusDivider, streamingKey, workspaceRoot],
   );
   const renderItem = useCallback(
     ({ item }: { item: GoatBotChatItem }) => {
@@ -1155,6 +1156,7 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           />
         </View>
         <GoatBotComposerPane
+          key={session.refusedBy == null ? "composer" : "refused"}
           ref={composerPaneRef}
           title={title}
           visible={props.visible}
@@ -1172,7 +1174,10 @@ export function GoatBotScreen(props: GoatBotScreenProps) {
           onUpdateRuntimeMode={
             session.historyEnvironmentId && session.threadId ? changeRuntimeMode : undefined
           }
-          canSend={session.canSend} canType={session.canType} chatThreadId={chatTabs?.chatThreadId ?? null}
+          canSend={session.canSend}
+          canType={session.canType}
+          connecting={isConnecting}
+          chatThreadId={chatTabs?.chatThreadId ?? null}
           holdsDraft={modelPolicy.holdsDraft}
           attachmentSupport={support}
           modelMenu={modelMenu}

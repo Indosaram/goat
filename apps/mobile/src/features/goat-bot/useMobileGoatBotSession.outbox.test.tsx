@@ -205,3 +205,21 @@ it("writes nothing over kept messages it could not read, and still sends new one
   expect(kept.saves).toBe(0);
   await botSessions.disposeMobileGoatBotEnvironment(env);
 });
+
+it("rejects a delayed submit from the previous connection before it can enter the offline queue", async () => {
+  const env = EnvironmentId.make("stale-submit");
+  harness.environments = [environment(env)];
+  harness.botRef = bot(env);
+  await render();
+  const lateSend = view.session.onSend;
+  expect(view.session.canSend).toBe(true);
+  harness.environments = [{ ...environment(env, false), connecting: true }];
+  await render();
+  expect(lateSend("before the drop")).toBe(false);
+  harness.environments = [environment(env)];
+  await render();
+  expect(view.session.canSend).toBe(true);
+  expect(lateSend("after reconnect")).toBe(false);
+  expect(kept.saves).toBe(0);
+  await botSessions.disposeMobileGoatBotEnvironment(env);
+});
