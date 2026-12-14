@@ -966,13 +966,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         SETUP_HEADROOM * Math.max(0, ...(yield* Ref.get(setupSamples))),
       ),
     );
-    const establishment: EstablishmentEvent =
-      handover !== undefined
-        ? {
-            _tag: "Completed",
-            exit: Exit.succeed({ attemptSpan: Option.none<Tracer.Span>(), lease: handover }),
-          }
-        : yield* Effect.raceAllFirst([
+    const raceEstablishment = Effect.raceAllFirst([
       exitUnlessInterrupted(
         establishTracedConnection(
           attempt,
@@ -1028,6 +1022,10 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
         }
       }),
     ]).pipe(Effect.ensuring(slot.release));
+    const establishment: EstablishmentEvent =
+      handover === undefined
+        ? yield* raceEstablishment
+        : { _tag: "Completed", exit: Exit.succeed({ attemptSpan: Option.none<Tracer.Span>(), lease: handover }) };
 
     if (establishment._tag === "Interrupted") {
       return {
