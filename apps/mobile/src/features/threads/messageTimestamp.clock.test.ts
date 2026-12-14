@@ -59,6 +59,8 @@ it("caches same-day timestamp formatting and invalidates immediately at midnight
 
     // Explicit nowMs must bypass the default-clock cache without corrupting it.
     expect(clock(earlierToday, Date.parse("2026-11-08T12:00:00.000Z"))).toBe("10:15");
+    expect(formatMessageTimestamp("invalid", Number.NaN)).toBe("");
+    expect(clock("invalid", Number.NaN)).toBe("");
     parseSpy.mockClear();
     expect(clock(earlierToday)).toBe(afterMidnight);
     expect(parseSpy).not.toHaveBeenCalled();

@@ -60,14 +60,12 @@ function nowDayParts(f: ReturnType<typeof buildFormatters>, nowMs: number) {
   return next;
 }
 
-function formatWithParts(
-  input: string,
+function formatParsedWithParts(
+  timestamp: number,
   f: ReturnType<typeof buildFormatters>,
   nowDay: { readonly dateWithYear: string; readonly year: string },
   timeFormatter?: Intl.DateTimeFormat,
 ): string {
-  const timestamp = Date.parse(input);
-  if (Number.isNaN(timestamp)) return "";
   const time = (timeFormatter ?? f.time).format(timestamp);
   const dateWithYear = f.dateWithYear.format(timestamp);
   if (dateWithYear === nowDay.dateWithYear) return time;
@@ -81,8 +79,10 @@ export function formatMessageTimestamp(
   nowMs: number = Date.now(),
   timeFormatter?: Intl.DateTimeFormat,
 ): string {
+  const timestamp = Date.parse(input);
+  if (Number.isNaN(timestamp)) return "";
   const f = currentFormatters();
-  return formatWithParts(input, f, nowDayParts(f, nowMs), timeFormatter);
+  return formatParsedWithParts(timestamp, f, nowDayParts(f, nowMs), timeFormatter);
 }
 
 /** `is24Hour` overrides the locale's hour cycle with the system clock preference when known. */
@@ -105,7 +105,9 @@ export function createMessageTimeFormatter(is24Hour: boolean | undefined, locale
       };
     }
     if (nowMs !== undefined) {
-      return formatWithParts(input, f, nowDayParts(f, nowMs), cached.formatter);
+      const timestamp = Date.parse(input);
+      if (Number.isNaN(timestamp)) return "";
+      return formatParsedWithParts(timestamp, f, nowDayParts(f, nowMs), cached.formatter);
     }
     const today = nowDayParts(f, Date.now());
     if (cacheTimeZone !== f.timeZone || cacheTodayKey !== today.dateWithYear) {
@@ -115,7 +117,10 @@ export function createMessageTimeFormatter(is24Hour: boolean | undefined, locale
     }
     const hit = formattedByInput.get(input);
     if (hit !== undefined) return hit;
-    const formatted = formatWithParts(input, f, today, cached.formatter);
+    const timestamp = Date.parse(input);
+    const formatted = Number.isNaN(timestamp)
+      ? ""
+      : formatParsedWithParts(timestamp, f, today, cached.formatter);
     if (formattedByInput.size >= MAX_FORMATTED_TIMESTAMPS) {
       const oldest = formattedByInput.keys().next().value;
       if (oldest !== undefined) formattedByInput.delete(oldest);
