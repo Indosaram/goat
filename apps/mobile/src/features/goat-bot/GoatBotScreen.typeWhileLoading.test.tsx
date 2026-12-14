@@ -359,6 +359,7 @@ it.each(["same", "same while denied", "rejected", "null", "replaced", "retired"]
       Object.assign(screenSession, home, { sending: home, availability: "ready", refusedBy: null });
       await draw();
       if (outcome !== "retired" && outcome !== "same while denied") {
+        expect(scopes).toHaveBeenCalledOnce();
         hidden();
         expect(retained()).toBe(true);
       }

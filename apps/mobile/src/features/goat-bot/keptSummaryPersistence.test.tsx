@@ -646,9 +646,23 @@ it("finishes only the original draft proof after a Pen refusal without admitting
     expect(await store.initialDraftIdentity!(env)).toBeNull();
     connect();
     expect(await store.scopes(env, true)).toEqual(original);
+    const rotation = Promise.withResolvers<string | null>();
+    read.mockReturnValueOnce(rotation.promise);
+    const beforeRotation = store.initialDraftIdentity!(env);
+    refuseConnection(registry, env, "temporary");
     await nativeSecretStore.setItemAsync(machine.phoneKeyRef, "replacement");
     registry.set(connectionRefusedAtom(env), false);
-    expect(await store.scopes(env, true)).not.toEqual(original);
+    rotation.resolve("fixture-private");
+    const replacement = await store.scopes(env, true);
+    expect(replacement).toHaveLength(1);
+    expect(await beforeRotation).not.toBe(replacement[0]);
+    expect(replacement).not.toEqual(original);
+    const switchAccount = Promise.withResolvers<string | null>();
+    read.mockReturnValueOnce(switchAccount.promise);
+    const beforeSwitch = store.initialDraftIdentity!(env);
+    await persistence.observeAccount("next-account");
+    switchAccount.resolve("replacement");
+    expect(await beforeSwitch).toBeNull();
   } finally {
     gate.resolve(null);
     read.mockRestore();
