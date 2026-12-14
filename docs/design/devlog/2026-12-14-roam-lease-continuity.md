@@ -101,6 +101,10 @@ Baseline at 75f3f89691 (seeds 1-4):
   race or upgrade carries a hand-off flag set inside its uninterruptible handover, so stopping it right after the
   handover still ends the lease (Neon C P1-1/P1-2).
 - An upgrade whose path reads unknown counts as a failed probe, not as relay confirmed (L6 only reacts to a relay).
+- Path events are counted by the supervisor as they are signalled (`supervisor.ts` `pathEvents`), not by each lease
+  monitor: the run loop drains the signal queue between two leases, so a move that landed during a handover was lost
+  and the adopted socket was never probed on the new path. Each handed-over candidate carries the count it was proven
+  fresh against; a lease that starts on a candidate with an older count starts a wake race at once (Astra C round 2).
 - L2 trades the immediate restart on a duplicate path event (which threw the dial away) for a restart at most the
   cutover later when the dial really hangs.
 - L5 slows a dead socket's replacement on a slow path: the dial starts at twice the last answer time (at most 1 s)
@@ -116,7 +120,7 @@ each, 55 episodes):
 |---|---|---|---|
 | avoidable reconnects | 34/33/30/33 | 4/8/4/0 | 130 -> 16 (8.1x) |
 | of those, with the network up | 20/17/15/19 | 0/0/0/0 | 71 -> 0 |
-| of those, after an offline spell over 3 s | 14/16/15/14 | 4/8/4/0 | 59 -> 16 |
+| of those, after the device reported offline since the last swap | 14/16/15/14 | 4/8/4/0 | 59 -> 16 |
 | session gaps (all subscriptions torn down) | 34/33/30/33 | 6/9/6/2 | 130 -> 23 |
 | zero-length status drops | 28/24/24/31 | 0/0/0/0 | 107 -> 0 |
 | visible interruptions (online) / ms | 6/9/6/2, 7800 ms | 6/9/6/2, 7800 ms | same (offline spells) |
@@ -149,7 +153,11 @@ more than two sockets, one session after recovery; TestClock does not reach the 
 handover, so the hand-off flag fix rests on reading the code). The simulator bound fails at base ("expected 130 to be
 less than or equal to 13"); the E2E fails at base on transient status and session gaps.
 
-(gates: filled in below)
+Gates on the final head (see Review for the SHA): `vp test run` in `packages/client-runtime` (4 workers),
+`vp test run src/connection` in `apps/mobile`, `pnpm -r typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets`,
+`node scripts/check-discipline.ts 75f3f89691` - results in the Review section.
+NOT RUN: a real device or a real network toggle (not asked; the simulator and the host-double E2E stand in), the
+Release Hermes simulator proof (no `apps/mobile` production file changed), CI on a PR (no PR opened, as asked).
 
 ## Review
 - A (plan audit), Codex `gpt-6.3-astra` high on f18ce5d513: BLOCK, three P1s, all taken into the plan above:
@@ -167,3 +175,11 @@ less than or equal to 13"); the E2E fails at base on transient status and sessio
   or removed in 0f47b53b0c (Decisions). P2s taken: restart ownership (timer fiber), unknown upgrade path, simulator
   bounds on visible interruptions and the offline split. P2 recorded: the simulator drops every reply after a socket
   dies, so queued replies across path changes are covered by focused tests, not by the simulator.
+- C round 2 on f5e2c61efe: Antigravity `gemini-4-neon` APPROVE (all round-1 P1s verified; P3 fix forward: the
+  learned grace records answers queued behind a stream without decay, capped at 1 s). Codex `gpt-6.3-astra` BLOCK
+  with one P1: a path event between the race's last check and the next lease's monitor was drained with the old
+  queue, so the adopted socket was never probed on the new path. Fixed after the last allowed round in 6b6f796f08
+  (Decisions, supervisor-scope path-event count), with a test that fails at f5e2c61efe ("expected 2 to be 3") and
+  passes after; not re-reviewed (two rounds max). Its P2s taken: the simulator's offline-split metric is relabelled to
+  what it measures (an offline report since the last swap), and the handover publication reads disconnect and
+  suspension after the route check yields.

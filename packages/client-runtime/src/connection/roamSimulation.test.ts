@@ -74,9 +74,12 @@ interface RoamMetrics {
   /** Of those: the swap went through session none and a status drop with its replacement already in hand. */
   readonly handoverTeardowns: number;
   readonly avoidableReconnects: number;
-  /** Of those: the network stayed up since the previous swap (no offline spell to explain them). */
+  /** Of those: the device never reported offline since the previous swap. */
   readonly avoidableWhileOnline: number;
-  /** Of those: an offline spell came first (a lease the 3 s offline check ended although its socket survived). */
+  /**
+   * Of those: the device reported offline at some point since the previous swap (in these scripts, the lease the 3 s
+   * offline check ended during a blip; the count does not check which check ended the lease).
+   */
   readonly avoidableAfterOffline: number;
   /** Times the session went to none (every subscription torn down until a new session). */
   readonly sessionGaps: number;
@@ -529,8 +532,9 @@ describe("Wi-Fi <-> cellular roam simulation", () => {
         const keys = Object.keys(all[0]!) as Array<keyof RoamMetrics>;
         console.info(keys.map((key) => key.padEnd(26) + all.map((m) => String(m[key]).padStart(7)).join(" ")).join("\n"));
         const total = (key: keyof typeof BASELINE) => sum(all.map((metrics) => metrics[key]));
-        // With the network up every avoidable reconnect is gone; the ones left follow an offline spell over 3 s, where
-        // the lease ends truthfully (W4-2) and its socket goes although it might have survived.
+        // With the network up every avoidable reconnect is gone; the ones left follow an offline report since the last
+        // swap (the blips, where the 3 s offline check ends the lease truthfully and its socket goes although it might
+        // have survived).
         expect(total("avoidableWhileOnline")).toBeLessThanOrEqual(sum(BASELINE.avoidableWhileOnline) / 10);
         expect(total("avoidableReconnects")).toBeLessThanOrEqual(sum(BASELINE.avoidableReconnects) / 8);
         expect(total("avoidableAfterOffline")).toBeLessThanOrEqual(sum(BASELINE.avoidableAfterOffline));
