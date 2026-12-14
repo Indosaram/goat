@@ -530,3 +530,26 @@ describe("a path event during the handover itself", () => {
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   );
 });
+
+describe("a socket closing while the device reports offline", () => {
+  it.effect.each([0, 1_000, 2_999, 5_000])(
+    "shows offline, never connecting or backoff, when it closes %i ms into the offline report",
+    (closeAfterMs) =>
+      Effect.gen(function* () {
+        const h = yield* connectedPen({
+          probe: (session) => (session === 1 ? Effect.never : Effect.void),
+          replacement: () => virtualDelay("300 millis"),
+        });
+        yield* h.setNetworkStatus("offline");
+        yield* settle;
+        yield* TestClock.adjust(ms(closeAfterMs));
+        yield* h.closeSession(1, transient("Network is unreachable."));
+        yield* settle;
+        yield* TestClock.adjust("1 minute");
+        expect((yield* state(h)).phase).toBe("offline");
+        expect(h.seen.slice(1).filter((entry) => !entry.startsWith("offline"))).toEqual([]);
+        expect(yield* Ref.get(h.sessionCount)).toBe(1);
+        expect(yield* openSessions(h)).toBe(0);
+      }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+  );
+});

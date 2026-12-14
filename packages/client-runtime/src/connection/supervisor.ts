@@ -1447,7 +1447,12 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
 
       if (failedProbe && (error.retryAfterMillis ?? 0) <= 0) {
         resetRetryLadder();
-        yield* setState(connectingState(yield* Ref.get(intent), generation, 1, latestFailure));
+        // With the device offline the loop shows offline next (it dials only once the network returns): a connecting
+        // state in between would claim a dial that is not happening.
+        const failedIntent = yield* Ref.get(intent);
+        if (failedIntent.network !== "offline") {
+          yield* setState(connectingState(failedIntent, generation, 1, latestFailure));
+        }
         continue;
       }
 

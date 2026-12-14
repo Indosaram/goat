@@ -136,6 +136,34 @@ interface RoamStep {
   readonly action: Action;
 }
 
+/**
+ * Offline spells over the 3 s check (3.5-8 s), half of them killing the socket (the phone left that network), half a
+ * blip it survives; the network then returns as before or moves. Kept apart from roamScript so its baseline stands.
+ */
+function longOfflineScript(seed: number, episodes: number): ReadonlyArray<RoamStep> {
+  const random = lcg(seed * 7919);
+  const between = (low: number, high: number) => Math.round(low + random() * (high - low));
+  const steps: Array<RoamStep & { readonly order: number }> = [];
+  let at = 5_000;
+  let net: Iface = "wifi";
+  const push = (offset: number, action: Action) => steps.push({ at: at + offset, action, order: steps.length });
+  for (let episode = 0; episode < episodes; episode += 1) {
+    push(0, { _tag: "Stream", on: random() < 0.5 });
+    const gap = between(3_500, 8_000);
+    const dies = random() < 0.5;
+    push(1, { _tag: "Net", to: "offline" });
+    if (dies) push(1, { _tag: "Kill", iface: net });
+    const to: Iface = dies && random() < 0.5 ? (net === "wifi" ? "cellular" : "wifi") : net;
+    push(gap, { _tag: "Net", to });
+    push(gap + between(100, 500), { _tag: "Wake", reason: "network-changed" });
+    net = to;
+    at += between(10_000, 40_000);
+  }
+  return steps
+    .sort((left, right) => left.at - right.at || left.order - right.order)
+    .map(({ at: stepAt, action }) => ({ at: stepAt, action }));
+}
+
 /** The scripted events for one seed: episodes 6-40 s apart, times relative to the script's start. */
 function roamScript(seed: number, episodes: number): ReadonlyArray<RoamStep> {
   const random = lcg(seed);
@@ -228,7 +256,11 @@ const percentile = (values: ReadonlyArray<number>, share: number) => {
 };
 
 /** Runs one script on the real supervisor (needs TestClock and a scope). */
-const runRoamSimulation = Effect.fn("RoamSimulation.run")(function* (seed: number, episodes = 55) {
+const runRoamSimulation = Effect.fn("RoamSimulation.run")(function* (
+  seed: number,
+  episodes = 55,
+  script: (seed: number, episodes: number) => ReadonlyArray<RoamStep> = roamScript,
+) {
   const sessions = new Map<number, SimSession>();
   const sim = { net: "wifi" as Iface | "offline", lastIface: "wifi" as Iface, streaming: false };
   let answeredProbes = 0;
@@ -414,9 +446,9 @@ const runRoamSimulation = Effect.fn("RoamSimulation.run")(function* (seed: numbe
   }).pipe(Effect.forkChild);
 
   const origin = yield* Clock.currentTimeMillis;
-  const script = roamScript(seed, episodes);
+  const steps = script(seed, episodes);
   let clock = origin;
-  for (const step of script) {
+  for (const step of steps) {
     const at = origin + step.at;
     if (at > clock) {
       yield* TestClock.adjust(at - clock);
@@ -464,7 +496,7 @@ const runRoamSimulation = Effect.fn("RoamSimulation.run")(function* (seed: numbe
   const opened = yield* Ref.get(harness.sessionCount);
   return {
     seed,
-    events: roamEventCount(script),
+    events: roamEventCount(steps),
     dials: opened,
     fullDials: yield* Ref.get(harness.prepareCount),
     replacementDials: yield* Ref.get(harness.replacementCount),
@@ -519,6 +551,18 @@ const BASELINE = {
 const sum = (values: ReadonlyArray<number>) => values.reduce((total, value) => total + value, 0);
 
 describe("Wi-Fi <-> cellular roam simulation", () => {
+  it.effect(
+    "long offline spells (paired measurement, printed)",
+    () =>
+      Effect.gen(function* () {
+        const all: RoamMetrics[] = [];
+        for (const seed of SEEDS) all.push(yield* Effect.scoped(runRoamSimulation(seed, 40, longOfflineScript)));
+        const keys = Object.keys(all[0]!) as Array<keyof RoamMetrics>;
+        console.info("LONG\n" + keys.map((key) => key.padEnd(26) + all.map((m) => String(m[key]).padStart(7)).join(" ")).join("\n"));
+      }).pipe(Effect.provide(TestClock.layer())),
+    120_000,
+  );
+
   it("each script drives 100+ supervisor events", () => {
     for (const seed of SEEDS) expect(roamEventCount(roamScript(seed, 55)), String(seed)).toBeGreaterThanOrEqual(100);
   });
