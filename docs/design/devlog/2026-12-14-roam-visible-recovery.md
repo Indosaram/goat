@@ -86,7 +86,11 @@ V3: `roamLease.test.ts` "shows offline, never connecting or backoff, when it clo
 fails at 41fa0c973c for 0, 1000 and 2999 ms ("expected [ 'connecting:1' ] to deeply equal []") and passes at the
 retained head; the 5000 ms case (the lease already ended) passes at both.
 
-(gates: below)
+Gates on the retained head (code of 8ac963e02f): `packages/client-runtime` 414 files / 4846 tests passed; `apps/mobile`
+src/connection 45 files / 405 passed, 1 skipped; `pnpm -r typecheck`, `pnpm lint:oxlint`, `pnpm check:ratchets` exit 0;
+check-discipline from 41fa0c973c 0 findings. Net diff against 41fa0c973c: `supervisor.ts` (+7/-1), one focused test group,
+the paired scenario.
+NOT RUN: device or real network toggle, Release Hermes proof (no `apps/mobile` file changed), PR CI (no PR).
 
 ## Review
 (filled in as the work moves)
