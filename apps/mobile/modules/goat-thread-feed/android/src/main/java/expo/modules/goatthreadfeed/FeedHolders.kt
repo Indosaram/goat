@@ -585,6 +585,12 @@ class MarkdownHolder(host: FeedHolderHost, private val kind: FeedKind) : FeedHol
     // Streamed tokens only mutate text lanes (never fields), so skip footer work on same-row streaming updates.
     if (same && footerTheme === currentTheme) return
     val themeChanged = footerTheme !== currentTheme
+    if (themeChanged) {
+      metaView.applyText(currentTheme, currentTheme.small.first - 2f, currentTheme.small.second, currentTheme.foregroundSecondaryColor)
+      for (i in actionViews.indices) {
+        actionViews[i].applyText(currentTheme, currentTheme.small.first - 2f, currentTheme.small.second, currentTheme.iconSubtleColor)
+      }
+    }
     val actions = row.fields["actions"]?.array ?: emptyList()
     val meta = row.string("meta")
     var visibleActions = 0
@@ -605,9 +611,6 @@ class MarkdownHolder(host: FeedHolderHost, private val kind: FeedKind) : FeedHol
           it.applyText(currentTheme, currentTheme.small.first - 2f, currentTheme.small.second, currentTheme.iconSubtleColor)
         }
       }
-      if (themeChanged) {
-        view.applyText(currentTheme, currentTheme.small.first - 2f, currentTheme.small.second, currentTheme.iconSubtleColor)
-      }
       view.tag = id
       view.text = label
       view.contentDescription = label
@@ -619,9 +622,6 @@ class MarkdownHolder(host: FeedHolderHost, private val kind: FeedKind) : FeedHol
       if (extra.visibility != View.GONE) extra.visibility = View.GONE
     }
     if (!meta.isNullOrEmpty()) {
-      if (themeChanged) {
-        metaView.applyText(currentTheme, currentTheme.small.first - 2f, currentTheme.small.second, currentTheme.foregroundSecondaryColor)
-      }
       metaView.text = meta
       if (metaView.visibility != View.VISIBLE) metaView.visibility = View.VISIBLE
     } else if (metaView.visibility != View.GONE) {
@@ -1168,6 +1168,14 @@ class CardHolder(host: FeedHolderHost, private val kind: FeedKind) : FeedHolder(
         if (lastBoundRowId != row.id) {
           mediaScroll!!.scrollTo(0, 0)
         }
+        if (themeChanged) {
+          for (i in mediaChipSlots.indices) {
+            val slot = mediaChipSlots[i]
+            slot.chipView.applyText(currentTheme, currentTheme.small.first, currentTheme.small.first + 5f, currentTheme.foregroundColor)
+            slot.bg.setColor(currentTheme.cardColor)
+            slot.bg.setStroke(1, currentTheme.borderSubtleColor)
+          }
+        }
         val chips = mediaChips!!
         val items = row.fields["items"]?.array ?: emptyList()
         for (i in items.indices) {
@@ -1186,11 +1194,6 @@ class CardHolder(host: FeedHolderHost, private val kind: FeedKind) : FeedHolder(
             })
             tv.applyText(currentTheme, currentTheme.small.first, currentTheme.small.first + 5f, currentTheme.foregroundColor)
             MediaChipSlot(tv, bg).also { mediaChipSlots.add(it) }
-          }
-          if (themeChanged) {
-            slot.chipView.applyText(currentTheme, currentTheme.small.first, currentTheme.small.first + 5f, currentTheme.foregroundColor)
-            slot.bg.setColor(currentTheme.cardColor)
-            slot.bg.setStroke(1, currentTheme.borderSubtleColor)
           }
           val itemId = item["id"]?.string ?: ""
           val mark = when (item["kind"]?.string) { "image" -> "▧ "; "video" -> "▶ "; else -> "▤ " }

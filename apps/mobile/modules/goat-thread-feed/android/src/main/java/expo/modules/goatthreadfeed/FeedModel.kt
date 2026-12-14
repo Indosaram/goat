@@ -226,14 +226,14 @@ class FeedModel {
       if (updatedPositions.size == 1 && delta.changedRows.size == 1) {
         val item = updatedPositions[0]
         val row = delta.changedRows[0]
-        if (item.position !in heldRows.indices || row.id != item.id) return false
+        if (item.position !in heldRows.indices || heldRows[item.position].id != item.id || row.id != item.id) return false
         resolvedUpdates[0] = row
       } else {
         val changedById = HashMap<String, FeedRow>(mapCapacity(delta.changedRows.size))
         for (row in delta.changedRows) changedById[row.id] = row
         for (i in updatedPositions.indices) {
           val item = updatedPositions[i]
-          if (item.position !in heldRows.indices) return false
+          if (item.position !in heldRows.indices || heldRows[item.position].id != item.id) return false
           val updated = changedById[item.id] ?: return false
           resolvedUpdates[i] = updated
         }
@@ -289,7 +289,7 @@ class FeedModel {
       val resolvedUpdates = Array<FeedRow?>(updatedPositions.size) { null }
       for (i in updatedPositions.indices) {
         val item = updatedPositions[i]
-        if (item.position !in 0 until baseSize) return false
+        if (item.position !in 0 until baseSize || heldRows[item.position].id != item.id) return false
         val row = changedById[item.id] ?: return false
         resolvedUpdates[i] = row
       }

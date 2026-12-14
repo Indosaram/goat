@@ -580,7 +580,139 @@ class FeedPerformanceAndSemanticsTest {
   }
 
   @Test
+  fun footerMetaLazyArrivalAndThemeSwitchRestyleHiddenPooledViews() {
+    val host = RecordingHost(RuntimeEnvironment.getApplication())
+    val lightColors = FeedTheme.REQUIRED_ROLES.associateWith { 0xFF112233.toInt() }.toMutableMap().apply {
+      this["foreground"] = 0xFF17191E.toInt()
+      this["foregroundSecondary"] = 0xFF4B5563.toInt()
+      this["iconSubtle"] = 0xFF6B7280.toInt()
+      this["card"] = 0xFFFFFFFF.toInt()
+      this["borderSubtle"] = 0xFFE5E7EB.toInt()
+    }
+    val lightTheme = FeedTheme(false, lightColors, 16f to 23f, 14f to 19f, listOf(21f, 19f, 17f, 15f, 15f, 15f), 13f to 19f)
+
+    // 1. MarkdownHolder: first bind has NO meta -> later bind adds meta under SAME theme; must be styled
+    val mdHolder = MarkdownHolder(host, FeedKind.ASSISTANT)
+    val footer = (mdHolder.root as LinearLayout).getChildAt(1) as LinearLayout
+    mdHolder.bind(
+      parseRow("""{"id":"m1","kind":"assistant","text":{"base":0,"value":"Streaming..."},"actions":[{"id":"copy","label":"Copy"},{"id":"retry","label":"Retry"}]}"""),
+    )
+    mdHolder.bind(
+      parseRow("""{"id":"m1","kind":"assistant","text":{"base":0,"value":"Done"},"meta":"12:05","actions":[{"id":"copy","label":"Copy"},{"id":"retry","label":"Retry"}]}"""),
+    )
+    val metaView = footer.getChildAt(footer.childCount - 1) as TextView
+    assertEquals(View.VISIBLE, metaView.visibility)
+    assertEquals(host.theme.foregroundSecondaryColor, metaView.currentTextColor)
+
+    // 2. MarkdownHolder: theme switch while 2 -> 1 actions (second action hidden), then back to 2 actions
+    host.theme = lightTheme
+    mdHolder.bind(
+      parseRow("""{"id":"m2","kind":"assistant","text":{"base":0,"value":"One action"},"meta":"12:06","actions":[{"id":"copy","label":"Copy"}]}"""),
+    )
+    mdHolder.bind(
+      parseRow("""{"id":"m3","kind":"assistant","text":{"base":0,"value":"Two actions"},"meta":"12:07","actions":[{"id":"copy","label":"Copy"},{"id":"retry","label":"Retry"}]}"""),
+    )
+    val action2 = footer.getChildAt(1) as TextView
+    assertEquals(View.VISIBLE, action2.visibility)
+    assertEquals("Hidden pooled action view must pick up new theme color", lightTheme.iconSubtleColor, action2.currentTextColor)
+    assertEquals(lightTheme.foregroundSecondaryColor, metaView.currentTextColor)
+
+    // 3. CardHolder MEDIA: theme switch across 3 -> 1 -> 3 chips must restyle previously hidden slots
+    host.theme = FeedTheme.FALLBACK
+    val mediaHolder = CardHolder(host, FeedKind.MEDIA)
+    val mediaCard = mediaHolder.root.getChildAt(0) as ViewGroup
+    mediaHolder.bind(
+      parseRow("""{"id":"mc1","kind":"media","items":[{"id":"i1","kind":"image","label":"A"},{"id":"i2","kind":"video","label":"B"},{"id":"i3","kind":"file","label":"C"}]}"""),
+    )
+    host.theme = lightTheme
+    mediaHolder.bind(
+      parseRow("""{"id":"mc2","kind":"media","items":[{"id":"i1","kind":"image","label":"Only"}]}"""),
+    )
+    mediaHolder.bind(
+      parseRow("""{"id":"mc3","kind":"media","items":[{"id":"i1","kind":"image","label":"A"},{"id":"i2","kind":"video","label":"B"},{"id":"i3","kind":"file","label":"C"}]}"""),
+    )
+    val visibleChips = visibleTextViews(mediaCard)
+    assertEquals(3, visibleChips.size)
+    assertEquals("Hidden pooled media chip #2 must pick up new theme color", lightTheme.foregroundColor, visibleChips[1].currentTextColor)
+    assertEquals("Hidden pooled media chip #3 must pick up new theme color", lightTheme.foregroundColor, visibleChips[2].currentTextColor)
+  }
+
+  @Test
+  fun deterministicWorkCountsStayZero() {
+    val wcHost = RecordingHost(RuntimeEnvironment.getApplication())
+    val statusHolder = CardHolder(wcHost, FeedKind.STATUS)
+    val statusCard = statusHolder.root.getChildAt(0) as ViewGroup
+    var statusChildRecreations = 0
+    var prevStatusView: View? = null
+    for (k in 0 until 100) {
+      statusHolder.bind(parseRow("""{"id":"ws$k","kind":"status","tone":"info","text":{"base":0,"value":"s$k"}}"""))
+      val cur = firstTextView(statusCard)
+      if (prevStatusView != null && cur !== prevStatusView) statusChildRecreations++
+      prevStatusView = cur
+    }
+
+    val diffHolder = CardHolder(wcHost, FeedKind.DIFF)
+    val diffCard = diffHolder.root.getChildAt(0) as ViewGroup
+    var diffChildRecreations = 0
+    var prevDiffView: View? = null
+    for (k in 0 until 100) {
+      diffHolder.bind(parseRow("""{"id":"wd$k","kind":"diff","path":"File$k.kt","additions":$k,"deletions":1,"turnId":"t$k"}"""))
+      val cur = firstTextView(diffCard)
+      if (prevDiffView != null && cur !== prevDiffView) diffChildRecreations++
+      prevDiffView = cur
+    }
+
+    val mdHolder = MarkdownHolder(wcHost, FeedKind.ASSISTANT)
+    val baseMdRow = parseRow("""{"id":"wmd","kind":"assistant","text":{"base":0,"value":"Intro.\n\n```kotlin\nval x = 0"},"meta":"12:00","actions":[{"id":"copy","label":"Copy"}]}""")
+    mdHolder.bind(baseMdRow)
+    val codeView = mdHolder.body.getChildAt(1) as HorizontalScrollView
+    var codeBgAllocations = 0
+    var prevBg = codeView.background
+    var streamText = baseMdRow.text!!.value
+    for (k in 0 until 100) {
+      streamText += "\nval y$k = $k"
+      mdHolder.updateText(baseMdRow.copy(text = TextLane(0L, streamText)), FeedLane.TEXT)
+      val curBg = codeView.background
+      if (curBg !== prevBg) codeBgAllocations++
+      prevBg = curBg
+    }
+
+    val mdFooter = (mdHolder.root as LinearLayout).getChildAt(1) as LinearLayout
+    var footerViewRecreations = 0
+    var prevActionView: View? = null
+    for (k in 0 until 100) {
+      mdHolder.bind(parseRow("""{"id":"wmf$k","kind":"assistant","text":{"base":0,"value":"Row $k"},"meta":"12:$k","actions":[{"id":"copy","label":"Copy"}]}"""))
+      val curAction = mdFooter.getChildAt(0)
+      if (prevActionView != null && curAction !== prevActionView) footerViewRecreations++
+      prevActionView = curAction
+    }
+
+    val rehitCache = MarkdownCache()
+    val rehitText = "Cached scroll paragraph with **bold** and `code`."
+    var prevBlocks = rehitCache.update(rehitText)
+    var cacheRehitAllocations = 0
+    for (k in 0 until 200) {
+      val nextBlocks = rehitCache.update(rehitText)
+      if (nextBlocks !== prevBlocks) cacheRehitAllocations++
+      prevBlocks = nextBlocks
+    }
+
+    println("WORK_COUNT_STATUS_VIEW_RECREATIONS_100  = $statusChildRecreations")
+    println("WORK_COUNT_DIFF_VIEW_RECREATIONS_100    = $diffChildRecreations")
+    println("WORK_COUNT_CODE_BG_ALLOCS_100_STREAM    = $codeBgAllocations")
+    println("WORK_COUNT_FOOTER_VIEW_RECREATIONS_100  = $footerViewRecreations")
+    println("WORK_COUNT_MD_CACHE_REHIT_ALLOCS_200    = $cacheRehitAllocations")
+
+    assertEquals(0, statusChildRecreations)
+    assertEquals(0, diffChildRecreations)
+    assertEquals(0, codeBgAllocations)
+    assertEquals(0, footerViewRecreations)
+    assertEquals(0, cacheRehitAllocations)
+  }
+
+  @Test
   fun benchmarkAndroidFeedWorkloads() {
+    if (System.getProperty("goat.bench") != "1" && System.getenv("GOAT_BENCH") != "1") return
     // Build a deterministic 200-row mixed thread fixture
     fun mixedRowJson(i: Int): String = when (i % 7) {
       0 -> """{"id":"r$i","kind":"user","text":{"base":0,"value":"User message #$i with `code_$i` and **emphasis**."}}"""
@@ -719,70 +851,6 @@ class FeedPerformanceAndSemanticsTest {
     }
     val (tailP50, tailP95, tailP99) = percentiles(tailSamples)
 
-    // Deterministic work counts (separate from wall-clock time)
-    val wcHost = RecordingHost(RuntimeEnvironment.getApplication())
-    val statusHolder = CardHolder(wcHost, FeedKind.STATUS)
-    val statusCard = statusHolder.root.getChildAt(0) as ViewGroup
-    var statusChildRecreations = 0
-    var prevStatusView: View? = null
-    for (k in 0 until 100) {
-      statusHolder.bind(parseRow("""{"id":"ws$k","kind":"status","tone":"info","text":{"base":0,"value":"s$k"}}"""))
-      val cur = firstTextView(statusCard)
-      if (prevStatusView != null && cur !== prevStatusView) statusChildRecreations++
-      prevStatusView = cur
-    }
-
-    val diffHolder = CardHolder(wcHost, FeedKind.DIFF)
-    val diffCard = diffHolder.root.getChildAt(0) as ViewGroup
-    var diffChildRecreations = 0
-    var prevDiffView: View? = null
-    for (k in 0 until 100) {
-      diffHolder.bind(parseRow("""{"id":"wd$k","kind":"diff","path":"File$k.kt","additions":$k,"deletions":1,"turnId":"t$k"}"""))
-      val cur = firstTextView(diffCard)
-      if (prevDiffView != null && cur !== prevDiffView) diffChildRecreations++
-      prevDiffView = cur
-    }
-
-    val mdHolder = MarkdownHolder(wcHost, FeedKind.ASSISTANT)
-    val baseMdRow = parseRow("""{"id":"wmd","kind":"assistant","text":{"base":0,"value":"Intro.\n\n```kotlin\nval x = 0"},"meta":"12:00","actions":[{"id":"copy","label":"Copy"}]}""")
-    mdHolder.bind(baseMdRow)
-    val codeView = mdHolder.body.getChildAt(1) as HorizontalScrollView
-    var codeBgAllocations = 0
-    var prevBg = codeView.background
-    var streamText = baseMdRow.text!!.value
-    for (k in 0 until 100) {
-      streamText += "\nval y$k = $k"
-      mdHolder.updateText(baseMdRow.copy(text = TextLane(0L, streamText)), FeedLane.TEXT)
-      val curBg = codeView.background
-      if (curBg !== prevBg) codeBgAllocations++
-      prevBg = curBg
-    }
-
-    val mdFooter = (mdHolder.root as LinearLayout).getChildAt(1) as LinearLayout
-    var footerViewRecreations = 0
-    var prevActionView: View? = null
-    for (k in 0 until 100) {
-      mdHolder.bind(parseRow("""{"id":"wmf$k","kind":"assistant","text":{"base":0,"value":"Row $k"},"meta":"12:$k","actions":[{"id":"copy","label":"Copy"}]}"""))
-      val curAction = mdFooter.getChildAt(0)
-      if (prevActionView != null && curAction !== prevActionView) footerViewRecreations++
-      prevActionView = curAction
-    }
-
-    val rehitCache = MarkdownCache()
-    val rehitText = "Cached scroll paragraph with **bold** and `code`."
-    var prevBlocks = rehitCache.update(rehitText)
-    var cacheRehitAllocations = 0
-    for (k in 0 until 200) {
-      val nextBlocks = rehitCache.update(rehitText)
-      if (nextBlocks !== prevBlocks) cacheRehitAllocations++
-      prevBlocks = nextBlocks
-    }
-
-    println("WORK_COUNT_STATUS_VIEW_RECREATIONS_100  = $statusChildRecreations")
-    println("WORK_COUNT_DIFF_VIEW_RECREATIONS_100    = $diffChildRecreations")
-    println("WORK_COUNT_CODE_BG_ALLOCS_100_STREAM    = $codeBgAllocations")
-    println("WORK_COUNT_FOOTER_VIEW_RECREATIONS_100  = $footerViewRecreations")
-    println("WORK_COUNT_MD_CACHE_REHIT_ALLOCS_200    = $cacheRehitAllocations")
     println("BENCH_ROBO_OPEN_200     p50=${"%.3f".format(openP50)} ms  p95=${"%.3f".format(openP95)} ms  p99=${"%.3f".format(openP99)} ms")
     println("BENCH_ROBO_SCROLL_200   p50=${"%.3f".format(scrollP50)} ms  p95=${"%.3f".format(scrollP95)} ms  p99=${"%.3f".format(scrollP99)} ms")
     println("BENCH_ROBO_STREAM_250   p50=${"%.3f".format(streamP50)} ms  p95=${"%.3f".format(streamP95)} ms  p99=${"%.3f".format(streamP99)} ms")

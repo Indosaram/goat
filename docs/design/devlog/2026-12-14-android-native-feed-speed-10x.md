@@ -58,12 +58,12 @@ Command:
   - `markdownStreamingReusesDrawablesFooterViewsAndPreservesCopyLinksAndSelection`: FAILED (`Code block background Drawable must be reused across streaming tokens`)
   - `markdownCacheExactRehitConcatImmutabilityOpenFenceAndCrlf`: FAILED (`Unchanged MarkdownCache.update must return cached block list`)
   - `overlappingResetPreservesSurvivingMarkdownCache`: FAILED (`Overlapping resetWindow must preserve MarkdownCache for unchanged surviving rows`)
-- **GREEN after Phase B edits:** **21/21 Robolectric SDK 35 tests PASSED** (0 failures, 0 skipped):
+- **GREEN after Phase B + Phase C R1 review fixes:** **23/23 Robolectric SDK 35 tests PASSED** (0 failures, 0 skipped):
   - `FeedInteractionTest`: 4/4 passed
-  - `FeedPerformanceAndSemanticsTest`: 6/6 passed
+  - `FeedPerformanceAndSemanticsTest`: 8/8 passed (2.27s default CI; `GOAT_BENCH=1` runs timing loops; always-on `deterministicWorkCountsStayZero` asserts all 5 work counts == 0; `footerMetaLazyArrivalAndThemeSwitchRestyleHiddenPooledViews` covers P1 #1 & #2)
   - `GoatThreadFeedViewTest`: 11/11 passed
 - **Kotlin core fixture suite (`FeedCoreTest.kt` via `K2JVMCompiler` 2.2.21 + JDK 17):** **174/174 checks passed** (includes 1-char-at-a-time incremental oracle across all 27 `markdown.json` fixtures).
-- **Contract suite (`pnpm --filter @goat/mobile test modules/goat-thread-feed/contract.test.ts`):** **23/23 passed** (108 ms).
+- **Contract suite (`pnpm --filter @goat/mobile test modules/goat-thread-feed/contract.test.ts`):** **23/23 passed** (119 ms).
 - **Ratchets (`pnpm check:ratchets`):** PASS (`android-expoview-missing-layout: 0/0`).
 - **Discipline (`node scripts/check-discipline.ts origin/goat2 HEAD`):** PASS (`discipline: 0 finding(s)`).
 
@@ -103,7 +103,13 @@ Observed via `FeedPerformanceAndSemanticsTest.benchmarkAndroidFeedWorkloads` on 
 - `NOT RUN:` Android emulator (`goat-dev`) paired E2E (`scripts/mobile-paired-e2e.ts --platform android`) and GOAT Phone Use UI timing — headless Linux host has no Android emulator or AVD installed (`device.list` empty). Local coordinator testing uses the `arm64-v8a` Release Hermes Dev APKs built on `lidge`.
 
 ## Independent Review (PABCD Phase C)
-*(Pending independent Neon review on committed diff.)*
+- **Round 1 (`thr_cb4dafbed5648b6f6fe2e0562ab184d2`, `antigravity / gemini-4-neon`, `thought_level: high`) on `71ce38297e`:** `REQUEST_CHANGES` (2 P1, 1 P2, 2 P3):
+  - **P1 #1 (Fixed):** Unconditionally restyle `metaView` and all `actionViews` (including `GONE` pooled slots) inside `if (themeChanged)` in `MarkdownHolder.renderFooter` (`FeedHolders.kt`); added regression for `meta: null -> non-null` and `2 -> 1 -> 2` actions across theme switch.
+  - **P1 #2 (Fixed):** Unconditionally restyle all `mediaChipSlots` (including `GONE` pooled slots) inside `if (themeChanged)` in `CardHolder` (`FeedKind.MEDIA`); added regression for `3 -> 1 -> 3` chips across theme switch.
+  - **P2 #3 (Fixed):** Separated always-on `deterministicWorkCountsStayZero()` (`assertEquals(0, ...)`) from `GOAT_BENCH=1`/`-Dgoat.bench=1`-gated `benchmarkAndroidFeedWorkloads()`.
+  - **P3 #4 (Verified parity):** Original `applyText` computed `paint.fontMetricsInt.let { it.descent - it.ascent }` (excluding leading), matching `fm.descent - fm.ascent` identically.
+  - **P3 #5 (Fixed):** Added O(1) `heldRows[item.position].id != item.id` guard on `updatedPositions` in `FeedModel.kt`.
+- **Round 2 (`thr_cb4dafbed5648b6f6fe2e0562ab184d2`, continued):** *(in progress)*.
 
 ## Open Gaps
 - Complete Phase C independent Neon review, push `goat2_speed1214_android`, and rebuild `1fa9814f363` with `PEN_CHANNEL=dev APP_VARIANT=development` verifying `Channel=dev` in `libgojni.so`.
