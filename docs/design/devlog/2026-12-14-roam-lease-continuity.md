@@ -183,3 +183,7 @@ Release Hermes simulator proof (no `apps/mobile` production file changed), CI on
   passes after; not re-reviewed (two rounds max). Its P2s taken: the simulator's offline-split metric is relabelled to
   what it measures (an offline report since the last swap), and the handover publication reads disconnect and
   suspension after the route check yields.
+- Gates on 3dd30603d1 (code identical to the pushed head; the next commit only adds this line): `packages/client-runtime`
+  414 files / 4841 tests passed; `apps/mobile` src/connection 45 files / 405 passed, 1 skipped; `pnpm -r typecheck`,
+  `pnpm lint:oxlint`, `pnpm check:ratchets` exit 0; check-discipline 0 findings. Simulator and E2E numbers as in
+  the tables above.
