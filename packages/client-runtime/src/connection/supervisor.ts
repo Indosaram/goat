@@ -79,6 +79,8 @@ const BETTER_ROUTE_COOLDOWN_MS = 300_000;
 type ConnectedLease = ConnectionDriver.EnvironmentConnectionLease & {
   readonly activeRoute: ConnectionRoute | undefined;
   readonly generation: number;
+  /** An adopted replacement: the path-event count it was proven fresh against. */
+  readonly confirmedPathEvents?: number;
 };
 
 export type SupervisorSignal =
@@ -288,22 +290,32 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   });
 
   // A Pen replacement session that won a resume race waits here for the next attempt.
-  const heldReplacement = yield* Ref.make(Option.none<AdoptableReplacement>());
-  const closeHeld = (held: Option.Option<AdoptableReplacement>) =>
+  /** A held replacement notes its own close: one that closed is never published or adopted. */
+  type HeldReplacement = AdoptableReplacement & { readonly closed: Ref.Ref<boolean> };
+  const heldReplacement = yield* Ref.make(Option.none<HeldReplacement>());
+  const closeHeld = (held: Option.Option<HeldReplacement>) =>
     Option.isSome(held) ? Scope.close(held.value.scope, Exit.void) : Effect.void;
   const discardReplacement = Ref.getAndSet(heldReplacement, Option.none()).pipe(
     Effect.flatMap(closeHeld),
   );
   const adoptReplacement = (replacement: AdoptableReplacement) =>
-    Ref.getAndSet(heldReplacement, Option.some(replacement)).pipe(Effect.flatMap(closeHeld));
-  /** A held replacement still rides a route this machine can use (a route removed meanwhile cannot be adopted). */
-  const heldRouteUsable = (held: AdoptableReplacement) =>
-    Ref.get(currentEntry).pipe(
-      Effect.map((latest) => {
-        const routeId = connectionRouteId(held.connection.prepared.target);
-        return usableRoutes(latest).some((route) => connectionRouteId(route.target) === routeId);
-      }),
-    );
+    Effect.gen(function* () {
+      const closed = yield* Ref.make(false);
+      yield* Effect.forkIn(
+        replacement.connection.session.closed.pipe(Effect.exit, Effect.andThen(Ref.set(closed, true))),
+        replacement.scope,
+      );
+      yield* closeHeld(yield* Ref.getAndSet(heldReplacement, Option.some({ ...replacement, closed })));
+    });
+  /** A held replacement is still open and rides a route this machine can use (a route may be removed meanwhile). */
+  const heldRouteUsable = (held: HeldReplacement) =>
+    Effect.gen(function* () {
+      // Let its close watcher run first: a socket that closed already reads as closed.
+      yield* Effect.yieldNow;
+      if (yield* Ref.get(held.closed)) return false;
+      const routeId = connectionRouteId(held.connection.prepared.target);
+      return usableRoutes(yield* Ref.get(currentEntry)).some((route) => connectionRouteId(route.target) === routeId);
+    });
   /** Moves a held replacement into the attempt scope, so the attempt owns its socket from now. */
   const takeReplacement = Effect.uninterruptible(
     Effect.gen(function* () {
@@ -316,9 +328,9 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       }
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void));
       return {
-        ...connection,
-        refusedRouteIds: [],
-      } satisfies ConnectionDriver.EnvironmentConnectionLease;
+        lease: { ...connection, refusedRouteIds: [] } satisfies ConnectionDriver.EnvironmentConnectionLease,
+        confirmedPathEvents: held.value.confirmedPathEvents,
+      };
     }),
   );
 
@@ -412,11 +424,13 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
   );
   /** Set by an attempt whose lease ended for a held replacement: that attempt leaves its session published. */
   const handingOver = yield* Ref.make(false);
-  /** The connected state a parked lease (shown offline, socket kept) returns to when its socket answers again. */
-  let parkedState: SupervisorConnectionState | undefined;
   const probeAnswerTimes = yield* Ref.make<ReadonlyMap<string, number>>(new Map());
+  /**
+   * Any other end of an attempt clears its session and closes a replacement still held (an old session's close that
+   * beat the handover, an interruption): a held socket is adopted only through a committed handover.
+   */
   const clearLeaseUnlessHandingOver = Ref.getAndSet(handingOver, false).pipe(
-    Effect.flatMap((handing) => (handing ? Effect.void : clearLease)),
+    Effect.flatMap((handing) => (handing ? Effect.void : Effect.andThen(discardReplacement, clearLease))),
   );
 
   const setState = Effect.fn("EnvironmentSupervisor.setState")(function* (
@@ -427,7 +441,15 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     yield* SubscriptionRef.set(state, merged);
   });
 
+  /** Path events as they are signalled; the lease monitors read it, so none is lost between two leases. */
+  const pathEvents = yield* Ref.make(0);
   const signal = Effect.fn("EnvironmentSupervisor.signal")(function* (next: SupervisorSignal) {
+    if (
+      (next._tag === "NetworkChanged" && next.network === "online") ||
+      (next._tag === "Wakeup" && next.reason === "network-changed")
+    ) {
+      yield* Ref.update(pathEvents, (count) => count + 1);
+    }
     if (
       next._tag === "ConnectRequested" ||
       next._tag === "RetryRequested" ||
@@ -877,30 +899,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     }),
     adoptReplacement,
     probeAnswerTimes,
-    // A parked lease shows offline (truthfully) and keeps its socket; the generation guard keeps a late call from a
-    // lease that already ended from touching its successor's state.
-    parkOffline: (lease) =>
-      Effect.gen(function* () {
-        const current = yield* SubscriptionRef.get(state);
-        if (current.phase !== "connected" || current.generation !== lease.generation) return;
-        parkedState = current;
-        yield* setState(offlineState(yield* Ref.get(intent), lease.generation, current.attempt, null));
-      }),
-    resumeParked: (lease) =>
-      Effect.gen(function* () {
-        const parkedAt = parkedState;
-        parkedState = undefined;
-        const current = yield* SubscriptionRef.get(state);
-        if (
-          parkedAt === undefined ||
-          parkedAt.generation !== lease.generation ||
-          current.phase !== "offline" ||
-          current.generation !== lease.generation ||
-          !(yield* Ref.get(intent)).desired
-        )
-          return;
-        yield* setState({ ...parkedAt, network: (yield* Ref.get(intent)).network });
-      }),
+    pathEvents: Ref.get(pathEvents),
   });
 
   const runAttempt = Effect.fnUntraced(function* (
@@ -921,7 +920,8 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
     // A replacement the last lease already authenticated (a resume race or an upgrade it won) takes over in place:
     // the old session stays published until this one replaces it, with no "connecting" in between, no setup slot
     // and no dial. One that cannot be adopted any more closed in takeReplacement; this attempt then dials.
-    const handover = yield* takeReplacement;
+    const taken = yield* takeReplacement;
+    const handover = taken?.lease;
     const switchingTo = handover === undefined ? yield* Ref.get(preferredRouteId) : Option.none<string>();
     if (handover === undefined) {
       yield* clearLease;
@@ -1159,6 +1159,7 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       ...active.lease,
       activeRoute: savedRoutes.find((route) => connectionRouteId(route.target) === activeRouteId),
       generation,
+      ...(taken?.confirmedPathEvents === undefined ? {} : { confirmedPathEvents: taken.confirmedPathEvents }),
     };
     const refusedRouteIds = yield* Ref.updateAndGet(refusedRoutes, (known) =>
       mergeRefusedRoutes(
@@ -1228,12 +1229,13 @@ export const make = Effect.fn("EnvironmentSupervisor.make")(function* (
       // socket is still open, publish the replacement in its place: subscribers switch straight to it and can still
       // unsubscribe over the old wire, which closes right after with this attempt's scope. The next attempt adopts it
       // without a dial; a connection no longer wanted, a suspension or a route gone meanwhile takes the clear path.
-      const held = connectedExit.value ? yield* Ref.get(heldReplacement) : Option.none<AdoptableReplacement>();
+      const held = connectedExit.value ? yield* Ref.get(heldReplacement) : Option.none<HeldReplacement>();
+      // The route check yields first, so a disconnect or suspension landing meanwhile is read after it.
       if (
         Option.isSome(held) &&
+        (yield* heldRouteUsable(held.value)) &&
         (yield* Ref.get(intent)).desired &&
-        !(yield* Ref.get(suspended)) &&
-        (yield* heldRouteUsable(held.value))
+        !(yield* Ref.get(suspended))
       ) {
         yield* SubscriptionRef.set(prepared, Option.some(held.value.connection.prepared));
         yield* SubscriptionRef.set(session, Option.some(held.value.connection.session));
