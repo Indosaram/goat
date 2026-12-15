@@ -12,6 +12,7 @@ import { SettingsAccountRouteScreen } from "./SettingsAccountRouteScreen";
 const state = vi.hoisted(() => ({
   environments: [] as ReturnType<typeof presentation>[],
   focused: true,
+  platform: { OS: "ios" },
   fetch: vi.fn(),
 }));
 
@@ -41,7 +42,7 @@ vi.mock("@react-navigation/native", async () => {
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn() }));
 vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ bottom: 0 }) }));
 vi.mock("react-native", () => ({
-  Platform: { OS: "ios" },
+  Platform: state.platform,
   View: ({ children }: { children: ReactNode }) => <div>{children}</div>,
   ActivityIndicator: () => null,
   Pressable: ({
@@ -130,6 +131,7 @@ beforeEach(() => {
   container = document.createElement("div");
   root = createRoot(container);
   state.focused = true;
+  state.platform.OS = "ios";
   requests.length = 0;
   sessions.mockClear();
   state.fetch.mockImplementation((url: string, _init, _fetch, { target }) => {
@@ -184,28 +186,32 @@ it("loads once as presentations refresh, then reloads when the Pen target change
   expect(container.textContent).not.toContain("이전 사용자");
 });
 
-it("ignores the previous machine's failure but preserves a current failure and retry", async () => {
-  const a = presentation("old");
-  const b = presentation("new", "new", "connecting");
-  await render(a, b);
-  await render(
-    { ...a, connection: { phase: "disconnected" } },
-    { ...b, connection: { phase: "connected" } },
-  );
-  await reply(0, Response.json({ message: "Old machine offline" }, { status: 503 }));
-  expect(container.textContent).not.toContain("Old machine offline");
-  expect(container.textContent).toContain("계정 상태 확인 중…");
-  await reply(1, Response.json({ message: "Network request failed" }, { status: 503 }));
-  expect(container.textContent).toContain("계정 상태를 불러오지 못했습니다.");
-  const retry = [...container.querySelectorAll("button")].find(
-    (button) => button.textContent === "다시 시도",
-  );
-  expect(retry?.disabled).toBe(false);
-  await act(async () => retry?.click());
-  await reply(2, signedIn("복구됨"));
-  expect(container.textContent).toContain("복구됨");
-  expect(container.textContent).not.toContain("다시 시도");
-});
+it.each(["ios", "android"])(
+  "%s ignores the previous machine's failure but preserves a current failure and retry",
+  async (platform) => {
+    state.platform.OS = platform;
+    const a = presentation("old-" + platform);
+    const b = presentation("new-" + platform, "new", "connecting");
+    await render(a, b);
+    await render(
+      { ...a, connection: { phase: "disconnected" } },
+      { ...b, connection: { phase: "connected" } },
+    );
+    await reply(0, Response.json({ message: "Old machine offline" }, { status: 503 }));
+    expect(container.textContent).not.toContain("Old machine offline");
+    expect(container.textContent).toContain("계정 상태 확인 중…");
+    await reply(1, Response.json({ message: "Network request failed" }, { status: 503 }));
+    expect(container.textContent).toContain("계정 상태를 불러오지 못했습니다.");
+    const retry = [...container.querySelectorAll("button")].find(
+      (button) => button.textContent === "다시 시도",
+    );
+    expect(retry?.disabled).toBe(false);
+    await act(async () => retry?.click());
+    await reply(2, signedIn("복구됨"));
+    expect(container.textContent).toContain("복구됨");
+    expect(container.textContent).not.toContain("다시 시도");
+  },
+);
 
 it("does not replace the reopened account with a delayed reply from before back", async () => {
   const env = presentation("reopen");
@@ -244,6 +250,9 @@ it("keeps the current request across equivalent Korean translator updates", asyn
   expect(requests).toHaveLength(1);
   await reply(0, signedIn("번역"));
   expect(container.textContent).toContain("번역");
+  await render(env);
+  expect(requests).toHaveLength(1);
+  expect(sessions).toHaveBeenCalledTimes(1);
 });
 
 it("lists sessions once on warm reopen and discards the previous identity's delayed error", async () => {
@@ -255,7 +264,7 @@ it("lists sessions once on warm reopen and discards the previous identity's dela
   const pending = Promise.withResolvers<Response>();
   sessions.mockReturnValueOnce(pending.promise);
   await render(env);
-  expect.soft(sessions).toHaveBeenCalledTimes(2);
+  expect(sessions).toHaveBeenCalledTimes(2);
   await reply(1, signedIn("두번째"));
   expect(sessions).toHaveBeenCalledTimes(3);
   await act(async () =>
