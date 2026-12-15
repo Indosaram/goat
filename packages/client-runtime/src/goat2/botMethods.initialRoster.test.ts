@@ -430,3 +430,83 @@ it.effect("a local reset requires every row again, even after a duplicate main",
     expect(read.pollUnsafe()).toBeDefined();
     expect((yield* Fiber.join(read)).bots[0]?.name).toBe("After reset");
   }));
+
+for (const [phase, initial] of Object.entries({
+  missing: undefined, null: null, preparing: { ...owner, phase: "preparing" },
+})) {
+  it.effect("recovers from an initial " + phase + " status without a bot replay", () =>
+    Effect.gen(function* () {
+      const { status, list, bot, changed, caught, sync } = yield* setup;
+      status(initial);
+      bot(main);
+      bot(member);
+      yield* changed;
+      yield* changed;
+      status(owner);
+      const read = yield* list();
+      yield* flush;
+      const early = read.pollUnsafe();
+      caught();
+      yield* Queue.take(sync);
+      expect((yield* Fiber.join(read)).bots.map(b => b.botId)).toEqual(["mapped", "ops"]);
+      expect(early?._tag).toBe("Success");
+      expect((yield* Fiber.join(yield* list())).bots).toHaveLength(2);
+    }));
+}
+
+it.effect("uses the completed shell after an owner interruption or re-election without replay", () =>
+  Effect.gen(function* () {
+    const { status, list, bot, changed, caught, sync } = yield* setup;
+    status(owner);
+    bot(main);
+    bot(member);
+    yield* changed;
+    yield* changed;
+    status({ ...owner, phase: "preparing" });
+    status(owner);
+    const read = yield* list();
+    yield* flush;
+    expect(read.pollUnsafe()).toBeUndefined();
+    caught();
+    yield* Queue.take(sync);
+    expect((yield* Fiber.join(read)).bots).toHaveLength(2);
+    status(undefined);
+    expect((yield* Fiber.await(yield* list()))._tag).toBe("Failure");
+    const elected = { ...expected, generation: "3" };
+    status({ ...owner, ...elected });
+    expect((yield* Fiber.await(yield* list()))._tag).toBe("Failure");
+    expect((yield* Fiber.join(yield* list(elected))).bots.map(b => b.botId)).toEqual(["mapped", "ops"]);
+    status({ ...owner, ...elected, phase: "preparing" });
+    status({ ...owner, ...elected });
+    expect((yield* Fiber.join(yield* list(elected))).bots).toHaveLength(2);
+  }));
+
+it.effect("accepts a complete answer from a replacement shell after cancellation", () =>
+  Effect.gen(function* () {
+    const { status, list, bot, changed, shell, open, sync } = yield* setup;
+    status(owner);
+    bot(main);
+    yield* changed;
+    yield* Fiber.interrupt(shell);
+    const next = yield* open;
+    next.bot({ ...main, name: "Replacement" });
+    next.bot(member);
+    next.caught();
+    yield* Queue.take(sync);
+    expect((yield* Fiber.join(yield* list())).bots.map(b => b.name)).toEqual(["Replacement", "Ops"]);
+  }));
+
+it.effect("an older status can only satisfy a direct read at full catch-up", () =>
+  Effect.gen(function* () {
+    const { status, list, bot, changed, caught } = yield* setup;
+    status(undefined);
+    const read = yield* list();
+    bot(main);
+    bot(member);
+    yield* changed;
+    yield* changed;
+    yield* flush;
+    expect(read.pollUnsafe()).toBeUndefined();
+    caught();
+    expect((yield* Fiber.join(read)).bots.map(b => b.botId)).toEqual(["mapped", "ops"]);
+  }));
