@@ -141,3 +141,39 @@ it("publishes an already answered direct replacement once and fences its close",
     }
   })).pipe(Effect.provide(TestClock.layer())));
 });
+
+it("waits on adoption without status and rejects unrelated answers before or after denial", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const { deny, host, refresh, subId } = yield* connect("relay", false);
+    expect(route()).toBeNull();
+    host.push({ type: "host_status", subId: "another", poolOwner: owner("8") });
+    expect(route()).toBeNull();
+    refresh("2");
+    const grant = route()!;
+    expect(routeStillLive(grant, id)).toBe(true);
+    host.push({ type: "error", subId: "another", code: "permission_denied", message: "Denied" });
+    expect(routeStillLive(grant, id)).toBe(true);
+    host.push({ type: "host_status", subId });
+    expect(route()).toBeNull();
+    refresh("3");
+    expect(route()?.owner.generation).toBe("3");
+    deny();
+    host.push({ type: "host_status", subId: "another", poolOwner: owner("9") });
+    expect(route()).toBeNull();
+  })).pipe(Effect.provide(TestClock.layer())));
+});
+
+it("retires on disconnect even when a late status would reuse the same owner", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const { supervisor, refresh } = yield* connect("relay");
+    const grant = route()!;
+    expect(routeStillLive(grant, id)).toBe(true);
+    yield* supervisor.disconnect;
+    yield* TestClock.adjust(1);
+    expect(Option.isNone(yield* SubscriptionRef.get(supervisor.session))).toBe(true);
+    refresh("1");
+    expect(routeStillLive(grant, id)).toBe(false);
+    expect(route()).toBeNull();
+    expect(hasActiveProactiveSocket(id)).toBe(false);
+  })).pipe(Effect.provide(TestClock.layer())));
+});

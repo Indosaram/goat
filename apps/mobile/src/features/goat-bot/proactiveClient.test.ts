@@ -65,6 +65,18 @@ afterEach(() => {
 });
 
 describe("mobile proactiveClient", () => {
+  it("never sends a command to an unadopted socket even after hello, settings and cards", async () => {
+    const socket = new FakeSocket();
+    attachMobileProactiveSocket(socket, ENV_ID);
+    socket.emitMessage({ type: "phone_hello", environmentId: ENV_ID });
+    socket.emitMessage({ type: "settings", settings: {} });
+    socket.emitMessage({ type: "cards_caught_up" });
+    const result = runProactiveAction(ENV_ID, { action: "get_status" });
+    socket.close();
+    expect(socket.sent).toHaveLength(0);
+    expect(await result).toMatchObject({ ok: false, code: "not_connected" });
+  });
+
   it("tracks phone_hello scopes, settings.proactiveBot, and live proactive_changed frames", () => {
     const socket = new FakeSocket();
     attachMobileProactiveSocket(socket, ENV_ID, "node-1");
