@@ -45,3 +45,49 @@ scope and close ordering. Compare identical simulated delays through the first a
 
 `GOAT2_FLEET_PERF=1 pnpm --filter @goat/mobile test src/connection/ src/hermesRuntimeSafety.test.ts src/startupModuleGraph.test.ts modules/goat-pen/native-queue.test.ts --maxWorkers=4`
 passed 549 tests in 49 files on the baseline, including the opt-in fleet measurement.
+
+## Result on `51e69baa96`
+
+`platform.ts:123-124` supplies the existing native resolver. At `penSocket.ts:567-615` one
+optional module lookup starts after submitting an ordinary foreground dial. No engine or socket
+is created by the lookup. A failed or cancelled dial need not wait for the lookup, and its error
+remains authoritative. A failed optional lookup keeps the existing JS routing. The lookup is
+local to that attempt. There is no added timer, dial, retry, shared cache or authorization change.
+Pairing, background, racing and upgrade attempts keep the original timing.
+
+`pnpm --filter @goat/mobile test src/connection/platform.test.ts -t overlaps` exercises
+`createMobilePenSocket`, the default key loader, relay filtering, `PenSocket`,
+`attachMobileClientCore`, `makeGoat2Wire().hello` and `readPhoneHello`. Expo, the native bridge
+and time are controlled. The bridge delivers a queued hello when the listener registers.
+The first two cases failed on `2293de0e19` with the serial times below. All three passed
+independently and in the full selection after the change.
+
+| Dial | Module lookup | Before | After | Time saved to accepted hello |
+| --- | --- | --- | --- | --- |
+| 40 ms | 15 ms | 55 ms | 40 ms | 15 ms |
+| 40 ms | 60 ms | 100 ms | 60 ms | 40 ms |
+| 40 ms | 0 ms | 40 ms | 40 ms | 0 ms |
+
+All other steps use zero simulated time. This proves removal of the serial dependency. It does
+not measure device speed, bot rendering or battery use. A bundled Expo import may resolve
+immediately, and a later arriving host greeting may hide the entire saving.
+
+An additional close-during-lookup test first saw one unwanted attachment, then passed after
+checking the open state when the lookup resolves. Other cases cover a late socket, concurrent
+refusal and lookup failure, JS routing, filtered-out relays, background and replacement dials.
+
+The extended baseline command above passed **559 tests in 49 files** on `51e69baa96`,
+including #6049 roaming, governor, direct re-race and offline refusal cases. Mobile typecheck,
+`pnpm lint:oxlint apps/mobile/src/connection/{platform,platform.test,penSocket}.ts`,
+`pnpm check:ratchets`, `git diff --check 4f6ac622f7ff HEAD` and
+`node scripts/check-discipline.ts 4f6ac622f7ff HEAD` exited 0.
+
+The ten bot test files changed by #6049 passed **185 tests in 10 files** on the same commit.
+Reproduce with the following selection.
+
+```sh
+pnpm --filter @goat/mobile test $(git diff-tree --no-commit-id --name-only -r aecfc19d87 -- apps/mobile/src/features/goat-bot | sed -n 's|^apps/mobile/\(.*\.test\.tsx\)$|\1|p') --maxWorkers=4
+```
+
+NOT RUN: mobile builds, simulator, live host, on-device timing and energy measurements. The parent
+owns device verification. No PR or release in this lane.
