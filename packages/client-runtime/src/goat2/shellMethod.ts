@@ -1023,7 +1023,7 @@ export function subscribeGoat2Shell(
               } else if (f.type === "cards_caught_up") {
                 pages.caughtUp();
                 markGoat2BotsSnapshotReady(wire);
-                goat2HubRoster(wire).caughtUp();
+                goat2HubRoster(wire).caughtUp(f);
                 const cursor = applyCardCursorCaughtUp(lastCursor, f.cursor, f.delta);
                 if (live) {
                   lastCursor = cursor;

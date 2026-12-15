@@ -64,28 +64,21 @@ const sameOwner = (a: ExpectedPoolOwner, b: ExpectedPoolOwner) =>
   a.clusterId === b.clusterId && a.nodeId === b.nodeId &&
   a.generation === b.generation && a.rosterRevision === b.rosterRevision;
 
-// After full catch-up the host publishes membership deltas without replaying retained bots.
-// Only an append or removal preserving every retained logical mapping can reuse those rows.
-function membershipDelta(a: PoolOwner, b: PoolOwner) {
-  if (a.clusterId !== b.clusterId || a.nodeId !== b.nodeId || a.generation !== b.generation ||
-    BigInt(b.rosterRevision) !== BigInt(a.rosterRevision) + 1n) return false;
-  const before = Object.keys(a.roster).length;
-  const after = Object.keys(b.roster).length;
-  if (before === after) return false;
-  const [small, large] = before < after ? [a, b] : [b, a];
-  return Object.entries(small.roster).every(([key, id]) => large.roster[key] === id);
-}
-
 const localThread = (id: string) =>
   typeof id === "string" && id.length > 0 && id.trim() === id && !id.startsWith(REMOTE_MACHINE_ID_PREFIX);
 
 // Only provenance for the current shell answer. Profile data stays in the existing bot store.
 class HubRoster {
-  private owner: PoolOwner | null | undefined;
+  private owner: PoolOwner | undefined;
+  private lastReady: PoolOwner | undefined;
+  private pooled = false;
+  private legacy = false;
   private ids: string[] = [];
   private fresh = new WeakSet<Goat2BotProfile>();
+  private early = this.fresh;
   private seen = new Set<string>();
   private pending = 0;
+  private catchup: HostFrame | undefined;
   private active = false;
   live = false;
   epoch = 0;
@@ -93,27 +86,32 @@ class HubRoster {
 
   private reset() {
     this.seen.clear();
-    this.fresh = new WeakSet();
+    this.fresh = this.early = new WeakSet();
     this.pending = 0;
+    this.catchup = undefined;
   }
 
   readonly status = (frame: HostFrame | null) => {
-    const value = frame?.type === "host_status" && !("poolMain" in frame) && readyPoolOwner(frame);
-    const next = value && value !== "waiting" ? value : null;
+    const status = frame?.type === "host_status" ? frame : undefined;
+    this.pooled ||= !!status && ("poolOwner" in status || "poolMain" in status);
+    this.legacy = !!status && !this.pooled;
+    const value = status && !("poolMain" in status) && readyPoolOwner(status);
+    const next = value && value !== "waiting" ? value : undefined;
+    const previous = this.lastReady;
     const ids = next ? Object.values(next.roster) : [];
-    const previous = this.owner;
-    if (previous && next && sameOwner(previous, next) && this.ids.length === ids.length &&
-      Object.entries(next.roster).every(([key, id]) => previous.roster[key] === id)) return;
-    // The very first status may trail the initial cards on the same socket.
-    const first = previous === undefined && next;
-    const delta = this.live && previous && next && membershipDelta(previous, next);
-    if (delta && ids.length < this.ids.length) {
-      // A later restore can overtake bot_removed. Never resurrect the removed profile.
-      const retained = new Set(ids);
-      for (const id of this.ids) if (!retained.has(id)) this.seen.delete(id);
-    } else if (!first && !delta) {
-      this.reset();
+    if (this.owner && next && sameOwner(this.owner, next) && this.ids.length === ids.length &&
+      Object.entries(next.roster).every(([key, id]) => this.owner?.roster[key] === id)) return;
+
+    // Status does not replay cards. Invalidate early evidence across an owner change,
+    // but retain this shell's complete answer for recovery once the same IDs are ready.
+    if (previous || !next) this.early = new WeakSet();
+    if (previous && next) {
+      for (const [key, id] of Object.entries(previous.roster)) {
+        // An unmap or remap can overtake bot_removed, even across a preparing phase.
+        if (next.roster[key] !== id) this.seen.delete(id);
+      }
     }
+    if (next) this.lastReady = next;
     this.owner = next;
     this.ids = ids;
     this.notify();
@@ -141,6 +139,8 @@ class HubRoster {
     if (frame.type === "cards_reset" && !frame.machine) {
       this.live = false;
       this.reset();
+    } else if (frame.type === "cards_caught_up" && !this.live) {
+      this.catchup ??= frame;
     } else if (frame.type === "bot_removed") {
       this.seen.delete(frame.botId);
       this.notify();
@@ -149,6 +149,7 @@ class HubRoster {
       if (!bot || typeof bot.botId !== "string" || bot.botId.length > 256 ||
         (!this.seen.has(bot.botId) && this.seen.size >= 1024)) return this.end();
       this.fresh.add(bot);
+      if (!this.live && this.early !== this.fresh) this.early.add(bot);
       this.pending++;
       if (bot.archivedAt !== undefined) this.seen.delete(bot.botId);
       else this.seen.add(bot.botId);
@@ -161,8 +162,9 @@ class HubRoster {
     this.notify();
   }
 
-  caughtUp() {
-    if (!this.active || this.live) return;
+  caughtUp(frame: HostFrame) {
+    if (frame !== this.catchup) return;
+    this.catchup = undefined;
     this.live = true;
     for (const wake of this.waiters) wake();
   }
@@ -174,15 +176,20 @@ class HubRoster {
   }
 
   read(expected: ExpectedPoolOwner, bots: ReadonlyMap<string, Goat2BotProfile>) {
-    if (!this.active || !this.owner || !sameOwner(this.owner, expected) ||
-      this.pending || this.seen.size !== this.ids.length) return;
+    if (!this.active || this.pending) return;
+    // A legacy status can only use the ordinary complete answer. Once this wire
+    // advertised a pool, a missing owner is status loss, never a legacy fallback.
+    const legacy = this.live && this.legacy;
+    if (!legacy && (!this.owner || !sameOwner(this.owner, expected) ||
+      this.seen.size !== this.ids.length)) return;
+    const proof = this.live ? this.fresh : this.early;
     const result: Goat2BotProfile[] = [];
     const sessions = new Set<string>();
     let mains = 0;
-    for (const id of this.ids) {
+    for (const id of legacy ? this.seen : this.ids) {
       const bot = bots.get(id);
       // Contract decoding trims identifiers. It must never change the validated set.
-      if (!bot || id.trim() !== id || !this.seen.has(id) || !this.fresh.has(bot) || bot.archivedAt !== undefined ||
+      if (!bot || id.trim() !== id || !this.seen.has(id) || !proof.has(bot) || bot.archivedAt !== undefined ||
         !localThread(bot.sessionThreadId) || sessions.has(bot.sessionThreadId) ||
         (bot.chatTabs !== undefined && (!Array.isArray(bot.chatTabs) || bot.chatTabs.some(t => !t || !localThread(t.threadId))))) return;
       if (bot.role === "main") mains++;

@@ -510,3 +510,21 @@ it.effect("an older status can only satisfy a direct read at full catch-up", () 
     caught();
     expect((yield* Fiber.join(read)).bots.map(b => b.botId)).toEqual(["mapped", "ops"]);
   }));
+
+it.effect("a queued old catch-up cannot complete a reset that has only one row", () =>
+  Effect.gen(function* () {
+    const { status, list, bot, push, changed, caught } = yield* setup;
+    status(owner);
+    const read = yield* list();
+    yield* flush;
+    caught();
+    push("cards_reset", { epoch: "reset" });
+    bot(main);
+    yield* changed;
+    yield* flush;
+    expect(read.pollUnsafe()).toBeUndefined();
+    bot(member);
+    yield* changed;
+    yield* flush;
+    expect(read.pollUnsafe()?._tag).toBe("Success");
+  }));
