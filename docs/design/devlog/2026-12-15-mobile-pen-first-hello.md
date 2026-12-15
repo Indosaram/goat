@@ -91,3 +91,9 @@ pnpm --filter @goat/mobile test $(git diff-tree --no-commit-id --name-only -r ae
 
 NOT RUN: mobile builds, simulator, live host, on-device timing and energy measurements. The parent
 owns device verification. No PR or release in this lane.
+
+On `e0609eb5db` the two selections together passed 744/744. The other seven mobile and four
+client-runtime TypeScript tests changed by #6049 passed 96/96 and 42/42. This covers all
+27 TypeScript test files from `aecfc19d87`. The final test refinement also holds a successful
+replacement dial open to prove lookup stays deferred on both resume and direct upgrade,
+then verifies that the replacement attaches the core.

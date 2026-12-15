@@ -317,6 +317,22 @@ describe("mobile connection platform PenSocket governor gating", () => {
         const socket = createMobilePenSocket(coldTarget, options);
         await expect(waitForOpen(socket)).rejects.toThrow("replacement failed");
         expect(lookup).not.toHaveBeenCalled();
+
+        const dial = Promise.withResolvers<string>();
+        native.openSocket.mockReturnValueOnce(dial.promise);
+        const replacement = createMobilePenSocket(coldTarget, options);
+        try {
+          await vi.dynamicImportSettled();
+          expect(native.openSocket).toHaveBeenCalledTimes(2);
+          expect(lookup).not.toHaveBeenCalled();
+          dial.resolve("replacement");
+          await waitForOpen(replacement);
+          expect(lookup).toHaveBeenCalledOnce();
+          expect(replacement.clientCoreAttached()).toBe(true);
+        } finally {
+          replacement.close();
+          native.onSocketClose.mock.calls[0]?.[1]({ code: 1000, reason: "", clean: true });
+        }
       } finally {
         lookup.mockRestore();
       }
