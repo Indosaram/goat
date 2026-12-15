@@ -36,6 +36,7 @@ import * as Effect from "effect/Effect";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
+import { HubRoster } from "./initialHubRoster.ts";
 import { encodeRemoteMachineThreadId } from "./remoteThreadIdentity.ts";
 import {
   getGoat2ThreadOpenAsks,
@@ -57,6 +58,7 @@ const EPOCH_ISO = "1970-01-01T00:00:00.000Z";
 const DEFAULT_BOTS_SNAPSHOT_WAIT_MS = 3_000;
 
 interface BotStoreState {
+  readonly hub: HubRoster;
   readonly bots: Map<string, Goat2BotProfile>;
   revision: number;
   readonly listeners: Set<(revision: number) => void>;
@@ -72,6 +74,7 @@ function botStoreFor(wire: Goat2Wire): BotStoreState {
   let store = wireBotStores.get(wire);
   if (store === undefined) {
     store = {
+      hub: new HubRoster(),
       bots: new Map(),
       revision: 0,
       listeners: new Set(),
@@ -101,9 +104,13 @@ function notifyBotListeners(store: BotStoreState): void {
   }
 }
 
+export const goat2HubRoster = (wire: Goat2Wire) => botStoreFor(wire).hub;
+
 export function beginGoat2BotsSync(wire: Goat2Wire): void {
   const store = botStoreFor(wire);
   store.shellSubscribers += 1;
+  if (store.shellSubscribers === 1) store.hub.begin();
+  else store.hub.end();
 }
 
 export function endGoat2BotsSync(wire: Goat2Wire): void {
@@ -111,6 +118,7 @@ export function endGoat2BotsSync(wire: Goat2Wire): void {
   if (store === undefined) return;
   store.shellSubscribers = Math.max(0, store.shellSubscribers - 1);
   if (store.shellSubscribers === 0) {
+    store.hub.end();
     wakeSnapshotWaiters(store);
   }
 }
@@ -434,6 +442,44 @@ export function readGoat2BotRoster(
   });
 }
 
+// This wait belongs to the owner-keyed list alone. Status and sends still wait for cards.
+function directHubList(
+  wire: Goat2Wire,
+  owner: NonNullable<ChannelListBotsInput["expectedPoolOwner"]>,
+  timeoutMs = DEFAULT_BOTS_SNAPSHOT_WAIT_MS,
+) {
+  const { hub, bots } = botStoreFor(wire);
+  const epoch = hub.epoch;
+  const read = () => {
+    if (epoch !== hub.epoch) return;
+    const profiles = hub.read(owner, bots);
+    if (!profiles) return;
+    try {
+      return profiles.map(bot => toV1BotProfile(bot, owner.nodeId));
+    } catch {
+      // A single failed projection makes the whole initial answer unusable.
+      return undefined;
+    }
+  };
+  const ready = Effect.callback<void>(resume => {
+    const wake = () => {
+      if (hub.epoch === epoch && !hub.live && !read()) return;
+      hub.waiters.delete(wake);
+      resume(Effect.void);
+    };
+    hub.waiters.add(wake);
+    wake();
+    return Effect.sync(() => { hub.waiters.delete(wake); });
+  });
+  return Effect.gen(function* () {
+    yield* Effect.raceFirst(Effect.raceFirst(ready, Effect.sleep(`${timeoutMs} millis`)), wire.closed);
+    // The final frame can be followed by a reset, owner change or close before this fiber runs.
+    const result = read();
+    if (!result) return yield* Effect.fail(new ChannelGatewayError({ reason: "delivery_failed" }));
+    return { bots: sortBotsMainFirst(result) };
+  });
+}
+
 export function listGoat2Bots(
   wire: Goat2Wire,
   input: ChannelListBotsInput,
@@ -441,6 +487,9 @@ export function listGoat2Bots(
 ): Effect.Effect<ChannelListBotsResult, ChannelGatewayError> {
   return Effect.gen(function* () {
     const hello = yield* wire.hello;
+    if (input.expectedPoolOwner?.nodeId === hello.environmentId) {
+      return yield* directHubList(wire, input.expectedPoolOwner, options?.snapshotWaitMs);
+    }
     const bots = yield* readGoat2BotRoster(wire, input.expectedPoolOwner, options?.snapshotWaitMs);
     const projected: Array<V1BotProfile> = [];
     for (const bot of bots) {

@@ -1,12 +1,15 @@
 import { expect, it } from "@effect/vitest";
 import {
   CHANNEL_GATEWAY_WS_METHODS as channels,
+  BotId,
   EnvironmentId,
+  ThreadId,
   ORCHESTRATION_V2_WS_METHODS as orchestration,
 } from "@goat2/contracts";
 import { Effect, Fiber, Queue, Stream } from "effect";
 import * as TestClock from "effect/testing/TestClock";
 import { Goat2PenConnectionTarget } from "../connection/model.ts";
+import { goatBotIngestInput } from "../state/channels.ts";
 import { makeGoat2RpcSession } from "./session.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 
@@ -24,6 +27,7 @@ const setup = Effect.gen(function* () {
   const cards = yield* Queue.unbounded<string>();
   const statuses = yield* Queue.unbounded<string>();
   const host = makeHostDouble({
+    command: () => ({ type: "command_result", ok: true, value: { inputId: "accepted" } }),
     subscriptions: {
       subscribe_host_status: [],
       subscribe_projects: [{ type: "projects", projects: [] }],
@@ -73,7 +77,7 @@ it.effect("returns the complete direct Hub list while remote cards hold shell, l
     status(owner);
     const read = yield* list();
     const legacy = yield* client[channels.listBots]({}).pipe(Effect.forkScoped);
-    const auth = yield* client[channels.getBotStatus]({ expectedPoolOwner: expected }).pipe(Effect.forkScoped);
+    const auth = yield* client[channels.getBotStatus]({ botId: BotId.make(main.botId), expectedPoolOwner: expected }).pipe(Effect.forkScoped);
     bot(main);
     yield* changed;
     yield* flush;
@@ -82,6 +86,16 @@ it.effect("returns the complete direct Hub list while remote cards hold shell, l
     yield* changed;
     yield* flush;
     const readyBeforeCatchup = read.pollUnsafe() !== undefined;
+    const send = yield* client[channels.ingest]({
+      ...goatBotIngestInput({
+        bot: { environmentId: EnvironmentId.make("machine"), threadId: ThreadId.make("home") },
+        text: "hello", clientMessageId: "synthetic", receivedAt: "2026-12-14T00:00:00Z",
+      }),
+      expectedPoolOwner: expected,
+    }).pipe(Effect.forkScoped);
+    yield* flush;
+    expect(send.pollUnsafe()).toBeUndefined();
+    expect(host.sent.some(f => f.type === "send_input")).toBe(false);
     expect(yield* Queue.size(sync)).toBe(0);
     expect(legacy.pollUnsafe()).toBeUndefined();
     expect(auth.pollUnsafe()).toBeUndefined();
@@ -93,8 +107,12 @@ it.effect("returns the complete direct Hub list while remote cards hold shell, l
     caught();
     yield* Queue.take(sync);
     expect((yield* Fiber.join(legacy)).bots).toHaveLength(2);
-    expect((yield* Fiber.join(auth)).bot).toBeNull();
+    expect((yield* Fiber.join(auth)).bot?.threadId).toBe("home");
     expect((yield* Fiber.join(read)).bots.map(b => b.botId)).toEqual(["mapped", "ops"]);
+    yield* Fiber.join(send);
+    expect(host.sent.filter(f => f.type === "send_input")).toEqual([
+      expect.objectContaining({ expectedPoolOwner: expected, threadId: "home" }),
+    ]);
     expect(readyBeforeCatchup).toBe(true);
   }));
 
@@ -271,4 +289,82 @@ it.effect("a completed earlier shell cannot satisfy a new shell on the same wire
     yield* flush;
     expect(read.pollUnsafe()).toBeDefined();
     expect((yield* Fiber.join(read)).bots.map(b => b.name)).toEqual(["Hub", "Fresh"]);
+  }));
+
+it.effect("keeps live membership through remote resets, repeated cursors, removal and re-answer", () =>
+  Effect.gen(function* () {
+    const { status, list, bot, changed, caught, sync, push, client } = yield* setup;
+    const names = (input = expected) => Effect.flatMap(list(input), Fiber.join).pipe(
+      Effect.map(answer => answer.bots.map(b => b.name)),
+    );
+    status(owner);
+    bot(member);
+    bot(main);
+    caught();
+    yield* changed;
+    yield* changed;
+    yield* Queue.take(sync);
+    push("cards_reset", { machine: { nodeId: "elsewhere", name: "Peer" } });
+    push("cards_caught_up", { delta: false, cursor: { epoch: "epoch", cardSeq: 2 } });
+    bot({ ...member, name: "Edited" });
+    yield* changed;
+    expect(yield* names()).toEqual(["Hub", "Edited"]);
+    push("bot_removed", { botId: "ops" });
+    yield* changed;
+    expect((yield* Fiber.await(yield* list()))._tag).toBe("Failure");
+    const smaller = { ...expected, rosterRevision: "8" };
+    status({ ...owner, ...smaller, roster: { "a/goat": "mapped" } });
+    expect(yield* names(smaller)).toEqual(["Hub"]);
+    expect((yield* Fiber.await(yield* list()))._tag).toBe("Failure");
+    bot({ ...member, archivedAt: "2026-12-01T00:00:00Z" });
+    yield* changed;
+    expect(yield* names(smaller)).toEqual(["Hub"]);
+    expect((yield* client[channels.listBots]({ includeDeleted: true })).bots[1]?.state).toBe("deleted");
+    const restored = { ...expected, rosterRevision: "9" };
+    status({ ...owner, ...restored });
+    bot({ ...main, name: "Updated" });
+    bot(member);
+    caught();
+    yield* changed;
+    yield* changed;
+    expect(yield* names(restored)).toEqual(["Updated", "Ops"]);
+  }));
+
+it.effect("a new owner revision needs fresh profiles, even with identical physical IDs", () =>
+  Effect.gen(function* () {
+    const { status, list, bot, changed } = yield* setup;
+    status(owner);
+    bot(main);
+    bot(member);
+    yield* changed;
+    yield* changed;
+    const newer = { ...expected, rosterRevision: "8" };
+    status({ ...owner, ...newer });
+    const stale = yield* list();
+    const read = yield* list(newer);
+    bot(main);
+    yield* changed;
+    yield* flush;
+    expect(read.pollUnsafe()).toBeUndefined();
+    bot({ ...member, name: "New" });
+    yield* changed;
+    yield* flush;
+    expect(stale.pollUnsafe()).toBeUndefined();
+    expect(read.pollUnsafe()).toBeDefined();
+    expect((yield* Fiber.join(read)).bots.map(b => b.name)).toEqual(["Hub", "New"]);
+  }));
+
+it.effect("a live remapping of the same IDs cannot reuse their old profiles", () =>
+  Effect.gen(function* () {
+    const { status, list, bot, changed, caught, sync } = yield* setup;
+    status(owner);
+    bot(main);
+    bot(member);
+    caught();
+    yield* changed;
+    yield* changed;
+    yield* Queue.take(sync);
+    const newer = { ...expected, rosterRevision: "8" };
+    status({ ...owner, ...newer, roster: { "a/goat": "ops", "b/ops": "mapped" } });
+    expect((yield* Fiber.await(yield* list(newer)))._tag).toBe("Failure");
   }));
