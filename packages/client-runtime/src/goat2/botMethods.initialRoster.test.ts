@@ -1,0 +1,99 @@
+import { expect, it } from "@effect/vitest";
+import {
+  CHANNEL_GATEWAY_WS_METHODS as channels,
+  EnvironmentId,
+  ORCHESTRATION_V2_WS_METHODS as orchestration,
+} from "@goat2/contracts";
+import { Effect, Fiber, Queue, Stream } from "effect";
+import * as TestClock from "effect/testing/TestClock";
+import { Goat2PenConnectionTarget } from "../connection/model.ts";
+import { makeGoat2RpcSession } from "./session.ts";
+import { makeHostDouble } from "./testing/hostDouble.ts";
+
+const expected = { nodeId: "machine", clusterId: "cluster", generation: "2", rosterRevision: "7" };
+const owner = { ...expected, v: 1, phase: "ready", roster: { "a/goat": "mapped", "b/ops": "ops" } };
+const main = {
+  botId: "mapped", sessionThreadId: "home", role: "main", name: "Hub", purpose: "",
+  face: { shape: "circle", color: "#2563EB", goat: true },
+  defaultModelSelection: { instanceId: "codex", model: "model" },
+};
+const member = { ...main, botId: "ops", sessionThreadId: "desk", role: "member", name: "Ops" };
+const flush = TestClock.adjust("1 millis");
+
+const setup = Effect.gen(function* () {
+  const cards = yield* Queue.unbounded<string>();
+  const statuses = yield* Queue.unbounded<string>();
+  const host = makeHostDouble({
+    subscriptions: {
+      subscribe_host_status: [],
+      subscribe_projects: [{ type: "projects", projects: [] }],
+      subscribe_inbox: [{ type: "inbox", items: [] }],
+    },
+    onSend(frame) {
+      if (frame.type === "subscribe_cards") Queue.offerUnsafe(cards, frame.subId);
+      if (frame.type === "subscribe_host_status") Queue.offerUnsafe(statuses, frame.subId);
+    },
+  });
+  const target = new Goat2PenConnectionTarget({
+    environmentId: EnvironmentId.make("machine"), label: "Machine", connectionId: "pen",
+    nodeId: "transport", noisePub: "key", relays: [], phoneKeyRef: "ref",
+  });
+  const { client } = yield* makeGoat2RpcSession({
+    target, environmentId: target.environmentId, label: target.label, httpBaseUrl: "http://pen.invalid",
+    socketUrl: "ws://pen.invalid/ws", httpAuthorization: null,
+  }, host.socket, { subscribeProvidersOnConnect: false });
+  const statusId = yield* Queue.take(statuses);
+  const status = (poolOwner: unknown, extra = {}) =>
+    host.push({ type: "host_status", subId: statusId, poolOwner, ...extra });
+  const sync = yield* Queue.unbounded<void>();
+  const changes = yield* Queue.unbounded<number>();
+  yield* client[channels.subscribeTaskChanges]({}).pipe(
+    Stream.runForEach(item => Queue.offer(changes, item.revision)), Effect.forkScoped,
+  );
+  yield* Queue.take(changes);
+  const open = Effect.gen(function* () {
+    const shell = yield* client[orchestration.subscribeShell]({}).pipe(
+      Stream.runForEach(item => Effect.sync(() => { if (item.kind === "synchronized") Queue.offerUnsafe(sync, undefined); })),
+      Effect.forkScoped,
+    );
+    const subId = yield* Queue.take(cards);
+    const push = (type: string, fields = {}) => host.push({ type, subId, ...fields });
+    const bot = (bot: unknown) => push("bot_changed", { bot });
+    const caught = () => push("cards_caught_up", { cursor: { epoch: "epoch", cardSeq: 1 } });
+    return { shell, push, bot, caught };
+  });
+  const list = (expectedPoolOwner = expected) =>
+    client[channels.listBots]({ expectedPoolOwner, includeDeleted: true }).pipe(Effect.forkScoped);
+  return { sync, changed: Queue.take(changes), client, host, open, status, statusId, list, ...yield* open };
+});
+
+it.effect("returns the complete direct Hub list while remote cards hold shell, legacy list and status", () =>
+  Effect.gen(function* () {
+    const { sync, changed, client, host, status, list, bot, caught } = yield* setup;
+    status(owner);
+    const read = yield* list();
+    const legacy = yield* client[channels.listBots]({}).pipe(Effect.forkScoped);
+    const auth = yield* client[channels.getBotStatus]({ expectedPoolOwner: expected }).pipe(Effect.forkScoped);
+    bot(main);
+    yield* changed;
+    yield* flush;
+    expect(read.pollUnsafe()).toBeUndefined();
+    bot(member);
+    yield* changed;
+    yield* flush;
+    const readyBeforeCatchup = read.pollUnsafe() !== undefined;
+    expect(yield* Queue.size(sync)).toBe(0);
+    expect(legacy.pollUnsafe()).toBeUndefined();
+    expect(auth.pollUnsafe()).toBeUndefined();
+    expect(host.sent.filter(f => f.type === "subscribe_cards")).toEqual([
+      expect.objectContaining({ includeRemote: true }),
+    ]);
+    expect(host.sent.filter(f => f.type === "subscribe_host_status")).toHaveLength(1);
+    expect(host.sent.some(f => f.type === "list_bots")).toBe(false);
+    caught();
+    yield* Queue.take(sync);
+    expect((yield* Fiber.join(legacy)).bots).toHaveLength(2);
+    expect((yield* Fiber.join(auth)).bot).toBeNull();
+    expect((yield* Fiber.join(read)).bots.map(b => b.botId)).toEqual(["mapped", "ops"]);
+    expect(readyBeforeCatchup).toBe(true);
+  }));
