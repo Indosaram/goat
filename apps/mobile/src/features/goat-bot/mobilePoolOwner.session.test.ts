@@ -1,7 +1,10 @@
 import { expect, it, vi } from "vite-plus/test";
-import { Effect, Layer, Option, SubscriptionRef } from "effect";
+import { Effect, Layer, Option, Stream, SubscriptionRef } from "effect";
 import * as TestClock from "effect/testing/TestClock";
-import { EnvironmentId } from "@goat2/contracts";
+import {
+  BotId, CHANNEL_GATEWAY_WS_METHODS as channels, EnvironmentId, ORCHESTRATION_V2_WS_METHODS as orchestration,
+} from "@goat2/contracts";
+import { goatBotIngestInput } from "@goat2/client-runtime/state/channels";
 import { EnvironmentSupervisor, Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
 import { ClientCapabilities } from "@goat2/client-runtime/platform";
 import * as Driver from "../../../../../packages/client-runtime/src/connection/driver";
@@ -11,7 +14,7 @@ import { awaitState, makeHarness } from "../../../../../packages/client-runtime/
 import { makeHostDouble } from "../../../../../packages/client-runtime/src/goat2/testing/hostDouble";
 import * as RpcHttp from "../../../../../packages/client-runtime/src/rpc/http";
 import * as RpcSession from "../../../../../packages/client-runtime/src/rpc/session";
-import { mobilePoolRoute, poolOwnerSnapshot, routeStillLive, subscribePoolOwners } from "./mobilePoolOwner";
+import { expectedOwner, mobilePoolRoute, poolOwnerSnapshot, routeStillLive, subscribePoolOwners } from "./mobilePoolOwner";
 import { attachMobileProactiveSocket, hasActiveProactiveSocket } from "./proactiveClient";
 
 vi.mock("../../lib/uuid", () => ({ uuidv4: () => "request" }));
@@ -44,7 +47,18 @@ const connect = (upgrade: "direct" | "relay", initial = true, denyCandidate = fa
         const generation = options?.preferDirect ? "9" : "1";
         let requests = 0;
         const host = makeHostDouble({
+          command: () => ({ type: "command_result", ok: true, value: { inputId: "accepted" } }),
           subscriptions: {
+            subscribe_projects: [{ type: "projects", projects: [] }],
+            subscribe_inbox: [{ type: "inbox", items: [] }],
+            subscribe_cards: [
+              { type: "bot_changed", bot: {
+                botId: "mapped", role: "main", name: "Hub", purpose: "", sessionThreadId: "home",
+                face: { shape: "circle", color: "gray", goat: true },
+                defaultModelSelection: { instanceId: "codex", model: "test" },
+              } },
+              { type: "cards_caught_up", cursor: { epoch: "ep", cardSeq: 1 } },
+            ],
             subscribe_fleet: [{ type: "fleet", snapshot: { machines: [] } }],
             subscribe_providers: [{ type: "providers", providers: [] }],
             subscribe_settings: [{ type: "error", code: "not_available", message: "no settings" }],
@@ -112,6 +126,25 @@ it("keeps A through a losing relay upgrade and accepts its next generation", asy
     expect(route()?.owner.generation).toBe("2");
     expect(during).toBe(before);
     expect(after).toBe(before);
+
+    // Open the bot on the surviving session using the refreshed mobile grant.
+    const expectedPoolOwner = expectedOwner(route()!.owner);
+    const { client } = session;
+    yield* client[orchestration.subscribeShell]({}).pipe(Stream.runDrain, Effect.forkScoped);
+    const list = yield* client[channels.listBots]({ expectedPoolOwner, includeDeleted: true });
+    expect(list.bots.map((bot) => bot.botId)).toEqual(["mapped"]);
+    const { bot } = yield* client[channels.getBotStatus]({ botId: BotId.make("mapped"), expectedPoolOwner });
+    expect(bot?.threadId).toBe("home");
+    yield* client[channels.ingest]({
+      ...goatBotIngestInput({
+        bot: bot!, text: "hello", clientMessageId: "client", receivedAt: "2026-12-15T00:00:00Z",
+      }),
+      expectedPoolOwner,
+    });
+    expect(hosts[0]!.sent.filter((f) => f.type === "send_input")).toEqual([
+      expect.objectContaining({ threadId: "home", expectedPoolOwner }),
+    ]);
+    expect(hosts[1]!.sent.some((f) => f.type === "send_input")).toBe(false);
   })).pipe(Effect.provide(TestClock.layer())));
 });
 
@@ -223,5 +256,22 @@ it("preserves standalone offline selection across supervisor retirement", async 
     yield* TestClock.adjust(1);
     expect(Option.isNone(yield* SubscriptionRef.get(supervisor.session))).toBe(true);
     expect(route()).toBeUndefined();
+  })).pipe(Effect.provide(TestClock.layer())));
+});
+
+it("requires the replacement's own grant even for the same owner and counters", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const { hosts, race, refresh } = yield* connect("direct", false);
+    refresh("4");
+    const grant = route()!;
+    expect(routeStillLive(grant, id)).toBe(true);
+    yield* race;
+    expect(route()).toBeNull();
+    expect(routeStillLive(grant, id)).toBe(false);
+    const next = hosts[1]!;
+    const subscription = next.sent.find((f) => f.type === "subscribe_host_status")!;
+    next.push({ type: "host_status", subId: subscription.subId, poolOwner: owner("4") });
+    expect(route()?.owner.generation).toBe("4");
+    expect(routeStillLive(route()!, id)).toBe(true);
   })).pipe(Effect.provide(TestClock.layer())));
 });
