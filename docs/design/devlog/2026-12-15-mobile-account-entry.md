@@ -82,3 +82,24 @@ Observed checks on the implementation:
 NOT RUN: Whole mobile package and hosted CI. This lane selected the affected suites.
 The reproduced symptom is a stale error or account on entry. Whether the original
 report also involved a native exception remains unverified.
+
+## Review follow-up
+
+- Grok round one flagged a P1 in the mounted web-session section. An in-flight
+  list could undo the visible result of a single or bulk revoke on refocus.
+  With production code at `85d11395a1`, four added mounted tests failed and
+  eleven passed with `pnpm --filter @goat/mobile test SettingsAccountRouteScreen.mounted`.
+  A stale list restored removed rows or cleared the pending notice in the UI.
+  The test did not contact a real host or change any real session.
+- At `568c3a6f9c`, `apps/mobile/src/features/settings/ActiveWebSessionsSection.tsx:161`
+  retires prior list requests and ends their loading state when either revoke returns
+  successfully, including a queued revoke. A rejected revoke retains its error path.
+  `SettingsAccountRouteScreen.mounted.test.tsx:331` exercises the four combinations.
+- Observed `pnpm --filter @goat/mobile test SettingsAccountRouteScreen.mounted ActiveWebSessionsSection`
+  pass 16 tests. The same two suites passed 16 tests with the Android compiler settings.
+  Mobile typecheck, changed-file lint, i18n, discipline and diff whitespace checks passed.
+- Grok round two reviewed `85d11395a1..568c3a6f9c` and passed the fix with no further
+  P0 or P1 findings. On `568c3a6f9c`,
+  `pnpm --filter @goat/mobile test src/features/settings/ src/features/cloud/ AccountMenuPopover src/i18n/ reactCompilerCoverage --maxWorkers=4`
+  passed 2,696 tests in 90 files.
+  The final `pnpm check:ratchets` also exited zero.
