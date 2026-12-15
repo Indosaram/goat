@@ -77,3 +77,11 @@ lint and discipline.
 The extended mobile suite on 37cb2f9397 passed 1,992 tests across 208 files
 with the same single opt-in performance skip.
 The final pnpm check:ratchets run on 37cb2f9397 exited 0 without baseline changes.
+
+## Independent check and handoff
+
+Grok C passed the 47deaa3d56..01d957ea30 lifecycle diff with no P0 or P1
+findings. It checked the ordering of adoption and retirement, the permanent
+subscription boundary, and command and roster isolation. The later commits
+37cb2f9397 and 66a675f139 changed only tests and this log. The production
+diff reviewed is unchanged. Integration owns device evidence and the PR.
