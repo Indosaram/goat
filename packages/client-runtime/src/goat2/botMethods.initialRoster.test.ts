@@ -213,3 +213,38 @@ it.effect("a closed wire cannot publish an initial list", () =>
     host.drop();
     expect((yield* Fiber.await(read))._tag).toBe("Failure");
   }));
+
+it.effect("late first status releases fresh profiles only to a matching owner", () =>
+  Effect.gen(function* () {
+    const { host, status, list, bot, changed } = yield* setup;
+    const wrong = yield* Effect.forEach([
+      { ...expected, clusterId: "elsewhere" }, { ...expected, generation: "3" },
+      { ...expected, rosterRevision: "6" },
+    ], value => list(value));
+    const read = yield* list();
+    bot(member);
+    bot(main);
+    yield* changed;
+    yield* changed;
+    host.push({ type: "host_status", subId: "unrelated", poolOwner: owner });
+    yield* flush;
+    expect(read.pollUnsafe()).toBeUndefined();
+    status(owner);
+    yield* flush;
+    expect(read.pollUnsafe()).toBeDefined();
+    expect((yield* Fiber.join(read)).bots.map(b => b.botId)).toEqual(["mapped", "ops"]);
+    for (const other of wrong) expect(other.pollUnsafe()).toBeUndefined();
+  }));
+
+it.effect("a legacy host without a pool still waits for the normal snapshot", () =>
+  Effect.gen(function* () {
+    const { status, client, bot, changed, caught } = yield* setup;
+    status(undefined);
+    const read = yield* client[channels.listBots]({}).pipe(Effect.forkScoped);
+    bot(main);
+    yield* changed;
+    yield* flush;
+    expect(read.pollUnsafe()).toBeUndefined();
+    caught();
+    expect((yield* Fiber.join(read)).bots.map(b => b.botId)).toEqual(["mapped"]);
+  }));
