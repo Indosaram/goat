@@ -248,3 +248,27 @@ it.effect("a legacy host without a pool still waits for the normal snapshot", ()
     caught();
     expect((yield* Fiber.join(read)).bots.map(b => b.botId)).toEqual(["mapped"]);
   }));
+
+it.effect("a completed earlier shell cannot satisfy a new shell on the same wire", () =>
+  Effect.gen(function* () {
+    const { status, list, bot, caught, sync, shell, open, changed } = yield* setup;
+    status(owner);
+    bot(main);
+    bot(member);
+    caught();
+    yield* changed;
+    yield* changed;
+    yield* Queue.take(sync);
+    yield* Fiber.interrupt(shell);
+    const next = yield* open;
+    next.bot(main);
+    yield* changed;
+    const read = yield* list();
+    yield* flush;
+    expect(read.pollUnsafe()).toBeUndefined();
+    next.bot({ ...member, name: "Fresh" });
+    yield* changed;
+    yield* flush;
+    expect(read.pollUnsafe()).toBeDefined();
+    expect((yield* Fiber.join(read)).bots.map(b => b.name)).toEqual(["Hub", "Fresh"]);
+  }));
