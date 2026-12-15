@@ -68,7 +68,7 @@ const sameOwner = (a: ExpectedPoolOwner, b: ExpectedPoolOwner) =>
 // Only an append or removal preserving every retained logical mapping can reuse those rows.
 function membershipDelta(a: PoolOwner, b: PoolOwner) {
   if (a.clusterId !== b.clusterId || a.nodeId !== b.nodeId || a.generation !== b.generation ||
-    BigInt(b.rosterRevision) <= BigInt(a.rosterRevision)) return false;
+    BigInt(b.rosterRevision) !== BigInt(a.rosterRevision) + 1n) return false;
   const before = Object.keys(a.roster).length;
   const after = Object.keys(b.roster).length;
   if (before === after) return false;
@@ -77,7 +77,7 @@ function membershipDelta(a: PoolOwner, b: PoolOwner) {
 }
 
 const localThread = (id: string) =>
-  typeof id === "string" && !!id.trim() && !id.startsWith(REMOTE_MACHINE_ID_PREFIX);
+  typeof id === "string" && id.length > 0 && id.trim() === id && !id.startsWith(REMOTE_MACHINE_ID_PREFIX);
 
 // Only provenance for the current shell answer. Profile data stays in the existing bot store.
 class HubRoster {
@@ -107,7 +107,13 @@ class HubRoster {
     // The very first status may trail the initial cards on the same socket.
     const first = previous === undefined && next;
     const delta = this.live && previous && next && membershipDelta(previous, next);
-    if (!first && !delta) this.reset();
+    if (delta && ids.length < this.ids.length) {
+      // A later restore can overtake bot_removed. Never resurrect the removed profile.
+      const retained = new Set(ids);
+      for (const id of this.ids) if (!retained.has(id)) this.seen.delete(id);
+    } else if (!first && !delta) {
+      this.reset();
+    }
     this.owner = next;
     this.ids = ids;
     this.notify();
@@ -175,7 +181,8 @@ class HubRoster {
     let mains = 0;
     for (const id of this.ids) {
       const bot = bots.get(id);
-      if (!bot || !this.seen.has(id) || !this.fresh.has(bot) || bot.archivedAt !== undefined ||
+      // Contract decoding trims identifiers. It must never change the validated set.
+      if (!bot || id.trim() !== id || !this.seen.has(id) || !this.fresh.has(bot) || bot.archivedAt !== undefined ||
         !localThread(bot.sessionThreadId) || sessions.has(bot.sessionThreadId) ||
         (bot.chatTabs !== undefined && (!Array.isArray(bot.chatTabs) || bot.chatTabs.some(t => !t || !localThread(t.threadId))))) return;
       if (bot.role === "main") mains++;

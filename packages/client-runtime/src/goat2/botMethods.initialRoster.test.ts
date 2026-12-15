@@ -368,3 +368,65 @@ it.effect("a live remapping of the same IDs cannot reuse their old profiles", ()
     status({ ...owner, ...newer, roster: { "a/goat": "ops", "b/ops": "mapped" } });
     expect((yield* Fiber.await(yield* list(newer)))._tag).toBe("Failure");
   }));
+
+it.effect("a removed then restored mapping needs a new member even when status outruns cards", () =>
+  Effect.gen(function* () {
+    const { status, list, bot, changed, caught, sync } = yield* setup;
+    status(owner);
+    bot(main);
+    bot(member);
+    caught();
+    yield* changed;
+    yield* changed;
+    yield* Queue.take(sync);
+    status({ ...owner, rosterRevision: "8", roster: { "a/goat": "mapped" } });
+    const restored = { ...expected, rosterRevision: "9" };
+    status({ ...owner, ...restored });
+    expect((yield* Fiber.await(yield* list(restored)))._tag).toBe("Failure");
+    bot({ ...member, name: "Restored" });
+    yield* changed;
+    expect((yield* Fiber.join(yield* list(restored))).bots[1]?.name).toBe("Restored");
+  }));
+
+for (const [label, first, second] of [
+  ["no main", { ...main, role: "member" }, member],
+  ["an ID changed by projection", main, { ...member, botId: " ops" }],
+  ["a session changed by projection", main, { ...member, sessionThreadId: " home" }],
+  ["a disguised remote tab", main, { ...member, chatTabs: [{ threadId: " goat2-remote:peer:t" }] }],
+] as const) {
+  it.effect("rejects a complete raw ID set with " + label, () => Effect.gen(function* () {
+    const { status, list, bot, changed } = yield* setup;
+    status({ ...owner, roster: { "a/goat": first.botId, "b/ops": second.botId } });
+    bot(first);
+    bot(second);
+    yield* changed;
+    yield* changed;
+    const read = yield* list();
+    yield* flush;
+    expect(read.pollUnsafe()).toBeUndefined();
+  }));
+}
+
+it.effect("a local reset requires every row again, even after a duplicate main", () =>
+  Effect.gen(function* () {
+    const { status, list, bot, changed, push } = yield* setup;
+    status(owner);
+    const read = yield* list();
+    bot(main);
+    bot(main);
+    yield* changed;
+    yield* changed;
+    yield* flush;
+    expect(read.pollUnsafe()).toBeUndefined();
+    push("cards_reset", { epoch: "new" });
+    bot(member);
+    yield* changed;
+    yield* changed;
+    yield* flush;
+    expect(read.pollUnsafe()).toBeUndefined();
+    bot({ ...main, name: "After reset" });
+    yield* changed;
+    yield* flush;
+    expect(read.pollUnsafe()).toBeDefined();
+    expect((yield* Fiber.join(read)).bots[0]?.name).toBe("After reset");
+  }));
