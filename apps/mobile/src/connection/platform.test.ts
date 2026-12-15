@@ -218,6 +218,7 @@ describe("mobile connection platform PenSocket governor gating", () => {
       expect(native.openSocket).toHaveBeenCalledOnce();
       expect(native.openSocket).toHaveBeenCalledWith(expect.objectContaining({ relays: ["wss://relay.example"] }));
       expect(lookup).toHaveBeenCalledOnce();
+      expect(native.openSocket).toHaveBeenCalledBefore(lookup);
       expect(core.attachSocket).toHaveBeenCalledWith("cold");
       expect(await acceptedAt).toBe(Math.max(40, lookupMs));
     } finally {
@@ -268,6 +269,45 @@ describe("mobile connection platform PenSocket governor gating", () => {
     }
   });
 
+  it("skips attachment when closed after the dial but before lookup completes", async () => {
+    const expo = await modules.loadExpo();
+    const pending = Promise.withResolvers<typeof expo>();
+    const lookup = vi.spyOn(modules, "loadExpo").mockReturnValueOnce(pending.promise);
+    const closed = Promise.withResolvers<void>();
+    native.closeSocket.mockImplementationOnce(async () => closed.resolve());
+    native.openSocket.mockResolvedValueOnce("cancel-core");
+    const socket = createMobilePenSocket(coldTarget);
+    try {
+      await vi.dynamicImportSettled();
+      expect(lookup).toHaveBeenCalledOnce();
+      expect(socket.readyState).toBe(0);
+      socket.close();
+      pending.resolve(expo);
+      await closed.promise;
+      expect(native.cancelOpen).not.toHaveBeenCalled();
+      expect(core.attachSocket).not.toHaveBeenCalledWith("cancel-core");
+      expect(native.closeSocket).toHaveBeenCalledOnce();
+    } finally {
+      pending.resolve(expo);
+      lookup.mockRestore();
+    }
+  });
+
+  it("keeps JS routing on a successful dial if the optional lookup rejects", async () => {
+    const lookup = vi.spyOn(modules, "loadExpo").mockRejectedValueOnce(new Error("unavailable"));
+    const socket = createMobilePenSocket(coldTarget);
+    try {
+      await waitForOpen(socket);
+      expect(lookup).toHaveBeenCalledOnce();
+      expect(socket.clientCoreAttached()).toBe(false);
+      expect(native.openSocket).toHaveBeenCalledOnce();
+    } finally {
+      socket.close();
+      native.onSocketClose.mock.calls[0]?.[1]({ code: 1000, reason: "", clean: true });
+      lookup.mockRestore();
+    }
+  });
+
   it.each([{ racing: true }, { racing: true, preferDirect: true }])(
     "keeps replacement lookup after dial success for %o",
     async (options) => {
@@ -282,6 +322,24 @@ describe("mobile connection platform PenSocket governor gating", () => {
       }
     },
   );
+
+  it("does no early lookup on background opens or rejected relay lists", async () => {
+    const lookup = vi.spyOn(modules, "loadExpo");
+    try {
+      const blocked = createMobilePenSocket({ ...coldTarget, relays: ["wss://unlisted.example"] });
+      await expect(waitForOpen(blocked)).rejects.toThrow("no allowed Pen relays");
+      expect(native.openSocket).not.toHaveBeenCalled();
+
+      platformHooks.currentAppState = "background";
+      native.openSocket.mockRejectedValueOnce(new Error("offline"));
+      await expect(waitForOpen(createMobilePenSocket(coldTarget))).rejects.toThrow("offline");
+      expect(native.openSocket).toHaveBeenCalledOnce();
+      expect(lookup).not.toHaveBeenCalled();
+    } finally {
+      platformHooks.currentAppState = "active";
+      lookup.mockRestore();
+    }
+  });
 
   it("attaches the linked core when a machine socket opens and detaches on close", async () => {
     const socket = createMobilePenSocket(
