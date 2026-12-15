@@ -233,7 +233,8 @@ it("routes through the elected computer without changing the saved pick and fenc
   source.hello(secondary);
   source.apply();
   source.status({ ...healthyStatus, poolOwner: owner, poolMain: { nodeId: hub, botId: "mapped-main" } });
-  harness.poolRoute = { environmentId: hub, sourceId: secondary, owner };
+  harness.poolRoute = mobilePoolRoute(harness.environments, environment(secondary));
+  expect(harness.poolRoute).toMatchObject({ environmentId: hub, sourceId: secondary, owner, mainId: "mapped-main" });
   view.main = { environmentId: hub, sessionThreadId: "bot", botId: "mapped-main", role: "main", state: "active" } as typeof view.main;
   await render();
   expect(harness.run.mock.calls[0]?.[2]).toMatchObject({ environmentId: hub, input: { botId: "mapped-main" } });
