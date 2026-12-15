@@ -322,3 +322,64 @@ it("reloads after a machine reconnects even when the target object is unchanged"
   expect(container.textContent).toContain("다시 연결");
   expect(container.textContent).not.toContain("Offline");
 });
+
+it.each([
+  { all: false, status: "revoked" },
+  { all: true, status: "revoked" },
+  { all: false, status: "pending_revoke" },
+  { all: true, status: "pending_revoke" },
+])("keeps $status (all=$all) when an older refocus list arrives", async ({ all, status }) => {
+  const env = presentation("revoke-" + status + "-" + String(all));
+  const rows = ["first", "second"].map((sessionId) => ({
+    sessionId,
+    origin: "https://" + sessionId + ".invalid",
+    approverPhoneId: "phone",
+    createdAt: "2026-12-15T00:00:00Z",
+    expiresAt: "2026-12-15T02:00:00Z",
+    lastActiveAt: "2026-12-15T01:00:00Z",
+    connected: true,
+  }));
+  const pending = Promise.withResolvers<Response>();
+  sessions
+    .mockResolvedValueOnce(Response.json({ sessions: rows }))
+    .mockReturnValueOnce(pending.promise);
+  await render(env);
+  await reply(0, signedIn("사용자"));
+  state.focused = false;
+  await render(env);
+  state.focused = true;
+  await render(env);
+  await reply(1, signedIn("사용자"));
+  expect(sessions).toHaveBeenCalledTimes(2);
+
+  const label = all ? "모두 철회" : "https://first.invalid 세션 철회";
+  const revoke = container.querySelector<HTMLButtonElement>('button[aria-label="' + label + '"]');
+  expect(revoke).not.toBeNull();
+  state.fetch.mockResolvedValueOnce(
+    Response.json({ revoked: true, status, penAcknowledged: status === "revoked" }),
+  );
+  await act(async () => revoke?.click());
+  expect(state.fetch).toHaveBeenLastCalledWith(
+    "http://pen.invalid/api/account/web-sessions/revoke",
+    expect.objectContaining({
+      method: "POST",
+      body: JSON.stringify(all ? { all: true } : { sessionId: "first" }),
+    }),
+    expect.any(Function),
+    { target: env.entry.target },
+  );
+
+  const checkResult = () => {
+    if (status === "pending_revoke") {
+      expect(container.textContent).toContain("철회가 대기열에 추가됨");
+      expect(container.textContent).toContain("https://first.invalid");
+    } else {
+      expect(container.textContent).not.toContain("https://first.invalid");
+      if (all) expect(container.textContent).toContain("활성화된 임시 웹 세션이 없습니다.");
+      else expect(container.textContent).toContain("https://second.invalid");
+    }
+  };
+  checkResult();
+  await act(async () => pending.resolve(Response.json({ sessions: rows })));
+  checkResult();
+});

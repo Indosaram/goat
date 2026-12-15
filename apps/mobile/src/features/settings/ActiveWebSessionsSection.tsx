@@ -156,6 +156,13 @@ export function ActiveWebSessionsSection(props: {
     return undefined;
   }, [client, deps.subscribeAlerts, loadSessions]);
 
+  // A list started before the host accepted a revoke can still contain the old
+  // rows or omit the pending notice. Let the next fresh list reconcile them.
+  const retireSessionRead = () => {
+    sessionRead.current++;
+    setLoading(false);
+  };
+
   const handleRevokeOne = async (sessionId: string) => {
     if (revokingId !== null || revokingAll) return;
     setRevokingId(sessionId);
@@ -164,6 +171,7 @@ export function ActiveWebSessionsSection(props: {
     setPendingRevokeNotice(null);
     try {
       const res = await deps.revokeActiveWebSession(props.target, { sessionId });
+      retireSessionRead();
       if (res.status === "pending_revoke") {
         setPendingRevokeNotice(queuedNotice);
       } else {
@@ -185,6 +193,7 @@ export function ActiveWebSessionsSection(props: {
     setPendingRevokeNotice(null);
     try {
       const res = await deps.revokeActiveWebSession(props.target, { all: true });
+      retireSessionRead();
       if (res.status === "pending_revoke") {
         setPendingRevokeNotice(queuedNotice);
       } else {
