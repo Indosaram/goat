@@ -43,7 +43,42 @@ NOT RUN: Native builds and paired device checks belong to the coordinating lane.
   refocus. Old success replaced the reopened identity and restored the profile after
   successful sign-out or unbind. A fresh Korean translator retriggered a read.
   Warm reopen listed sessions twice and late session errors outlived the account or focus.
-  The first four failures also reproduced with the Android Babel caller platform.
+  All nine failures also reproduced at test commit `90128b19f7` with the Android Babel caller platform.
 - Plan amendment. Invalidate status reads on focus cleanup and confirmed actions, check
   ownership before writing cache, error or loading state, and preserve genuine reconnection.
   Bound session loads on warm reopen and isolate prior session results from subsequent loads.
+
+## Decisions and verification
+
+At `1ead8ded82` on `goat2_botopen1215_settings`, in `apps/mobile/src/features/settings/`:
+
+- `SettingsAccountRouteScreen.tsx:133-172` tracks each status read by reference.
+  Blurring, leaving, switching targets and confirming an account action invalidate old
+  reads. A fresh presentation or translator with the same effective inputs no longer
+  triggers a read. The first patch put connectivity only in the callback dependencies.
+  Observed in emitted Babel output that the compiler dropped it, and the reconnect
+  test failed. Capturing the connection state in each read restored that refresh.
+- `ActiveWebSessionsSection.tsx:89-134` applies only the newest session reply. The
+  screen scopes the section to the machine and account and lets it load on mount
+  without a second request. Current errors still show the existing retry control.
+  Requests already on the wire may finish. No host, identity, authorization or
+  transport contract changed.
+
+Observed checks on the implementation:
+
+- `pnpm --filter @goat/mobile test src/features/settings/ src/features/cloud/ AccountMenuPopover src/i18n/ --maxWorkers=4`
+  passed 649 tests in 89 files, including 11 mounted Account cases.
+- Android comparison used a scratch copy of `apps/mobile/vite.config.ts` with its
+  original source and Babel resolution and Metro caller platform set to Android.
+  `vp test run --config node_modules/.cache/account-entry/vite.android.config.ts --project react SettingsAccountRouteScreen.mounted`
+  from `apps/mobile` passed 11 tests. Both runs mounted the screen and its session
+  and device sections with React DOM, native view and navigation mocks, the Korean
+  catalog, real status parsing and shared cache, and simulated Pen responses.
+- `pnpm --filter @goat/mobile typecheck`, `pnpm lint:oxlint` on the four changed
+  TypeScript files, `pnpm check:i18n`, `pnpm check:ratchets` and
+  `node scripts/check-discipline.ts ad8c76bf4a9e HEAD` exited zero.
+- `pnpm --filter @goat/mobile test reactCompilerCoverage` passed all 2,043 tests.
+
+NOT RUN: Whole mobile package and hosted CI. This lane selected the affected suites.
+The reproduced symptom is a stale error or account on entry. Whether the original
+report also involved a native exception remains unverified.
