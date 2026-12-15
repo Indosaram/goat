@@ -227,9 +227,11 @@ it("routes through the elected computer without changing the saved pick and fenc
   };
   const observer = mobilePoolObserver(hub);
   observer.hello(hub);
+  observer.apply();
   observer.status({ ...healthyStatus, poolOwner: owner });
   const source = mobilePoolObserver(secondary);
   source.hello(secondary);
+  source.apply();
   source.status({ ...healthyStatus, poolOwner: owner, poolMain: { nodeId: hub, botId: "mapped-main" } });
   harness.poolRoute = { environmentId: hub, sourceId: secondary, owner };
   view.main = { environmentId: hub, sessionThreadId: "bot", botId: "mapped-main", role: "main", state: "active" } as typeof view.main;
@@ -267,6 +269,7 @@ it("does not rebind a held send when the same Hub returns at a later generation"
   kept.loadGate = gate.promise;
   const observer = mobilePoolObserver(hub);
   observer.hello(hub);
+  observer.apply();
   const update = (generation: string) => {
     const owner = {
       clusterId: "cluster", generation, rosterRevision: "9", nodeId: hub,
@@ -299,6 +302,7 @@ it("keeps a secondary-only phone on its authorized session for Hub chat and stop
   };
   const source = mobilePoolObserver(secondary);
   source.hello(secondary);
+  source.apply();
   const frame = { ...healthyStatus, poolOwner: owner, poolMain: { nodeId: owner.nodeId, botId: "mapped-main" } };
   source.status({ ...frame, remoteBots: true });
   const threadId = ThreadId.make("goat2-remote:remote-hub:bot");

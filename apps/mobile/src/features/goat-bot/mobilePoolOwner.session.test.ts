@@ -30,7 +30,7 @@ const owner = (generation: string) => ({
 
 // Only the transport is synthetic. Each dial gets the same tap as platform.ts.
 // TestClock and a fixed random draw put the upgrade at the first scheduled delay.
-const connect = (upgrade: "direct" | "relay", initial = true) => Effect.gen(function* () {
+const connect = (upgrade: "direct" | "relay", initial = true, denyCandidate = false) => Effect.gen(function* () {
   const hosts: ReturnType<typeof makeHostDouble>[] = [];
   const pathRead = Promise.withResolvers<void>();
   const driver = yield* Driver.make.pipe(Effect.provide(Layer.mergeAll(
@@ -42,6 +42,7 @@ const connect = (upgrade: "direct" | "relay", initial = true) => Effect.gen(func
       open(machine, options) {
         const path = options?.preferDirect ? upgrade : "relay";
         const generation = options?.preferDirect ? "9" : "1";
+        let requests = 0;
         const host = makeHostDouble({
           subscriptions: {
             subscribe_fleet: [{ type: "fleet", snapshot: { machines: [] } }],
@@ -50,8 +51,15 @@ const connect = (upgrade: "direct" | "relay", initial = true) => Effect.gen(func
             subscribe_host_status: [],
           },
           onSend(frame, { push }) {
-            if (frame.type === "subscribe_host_status" && initial)
-              push({ type: "host_status", subId: frame.subId, poolOwner: owner(generation) });
+            if (frame.type !== "subscribe_host_status") return;
+            requests++;
+            if (requests === 3) {
+              push({ type: "error", subId: frame.subId, code: "not_available", message: "No probe" });
+            } else if (initial) {
+              push({ type: "host_status", subId: frame.subId, poolOwner: owner(requests === 1 ? generation : "7") });
+              if (options?.preferDirect && denyCandidate)
+                push({ type: "error", subId: frame.subId, code: "permission_denied", message: "Denied" });
+            }
           },
         });
         hosts.push(host);
@@ -81,7 +89,11 @@ const connect = (upgrade: "direct" | "relay", initial = true) => Effect.gen(func
     expect(hosts[1]!.sent.some((f) => f.type === "subscribe_host_status")).toBe(true);
     const during = poolOwnerSnapshot();
     pathRead.resolve();
-    yield* TestClock.adjust(1);
+    if (upgrade === "direct") {
+      yield* awaitState(supervisor.state, (state) => state.phase === "connected" && state.generation === 2);
+    } else {
+      yield* TestClock.adjust(1);
+    }
     return during;
   });
   return { race, hosts, host, supervisor, session, statuses, subId, refresh, deny };
@@ -111,6 +123,10 @@ it("a one-shot probe cannot hide denial of the permanent subscription", async ()
     expect(statuses()).toHaveLength(1);
     yield* session.probe;
     expect(statuses()).toHaveLength(2);
+    expect(route()?.owner.generation).toBe("1");
+    yield* session.probe;
+    expect(statuses()).toHaveLength(3);
+    expect(routeStillLive(grant, id)).toBe(true);
     deny();
     expect(route()).toBeNull();
     expect(routeStillLive(grant, id)).toBe(false);
@@ -175,5 +191,37 @@ it("retires on disconnect even when a late status would reuse the same owner", a
     expect(routeStillLive(grant, id)).toBe(false);
     expect(route()).toBeNull();
     expect(hasActiveProactiveSocket(id)).toBe(false);
+  })).pipe(Effect.provide(TestClock.layer())));
+});
+
+it("does not publish a candidate's earlier grant after its stream was denied", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const { race } = yield* connect("direct", true, true);
+    const grant = route()!;
+    const before = poolOwnerSnapshot();
+    expect(yield* race).toBe(before);
+    expect(route()).toBeNull();
+    expect(routeStillLive(grant, id)).toBe(false);
+  })).pipe(Effect.provide(TestClock.layer())));
+});
+
+it("does not treat an old roster as authorized after a conflicting same-generation refresh", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const { host, subId } = yield* connect("relay");
+    const grant = route()!;
+    host.push({ type: "host_status", subId, poolOwner: { ...owner("1"), roster: { "a/goat": "new" } } });
+    expect(routeStillLive(grant, id)).toBe(false);
+  })).pipe(Effect.provide(TestClock.layer())));
+});
+
+it("preserves standalone offline selection across supervisor retirement", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const { host, subId, supervisor } = yield* connect("relay", false);
+    host.push({ type: "host_status", subId });
+    expect(route()).toBeUndefined();
+    yield* supervisor.disconnect;
+    yield* TestClock.adjust(1);
+    expect(Option.isNone(yield* SubscriptionRef.get(supervisor.session))).toBe(true);
+    expect(route()).toBeUndefined();
   })).pipe(Effect.provide(TestClock.layer())));
 });
