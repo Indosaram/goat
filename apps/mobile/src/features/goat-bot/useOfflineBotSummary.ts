@@ -175,9 +175,7 @@ export function useKeptBotSummary(
     readonly catalog: typeof catalog | null;
     readonly entry: ConnectionCatalogEntry | undefined;
     readonly revision: number;
-    readonly live: boolean;
     readonly route: string | null;
-    readonly restart: { readonly route: string | null } | null;
     readonly valid: () => boolean;
     readonly selected: EnvironmentId | null;
     readonly summary: OfflineBotSummary;
@@ -185,8 +183,13 @@ export function useKeptBotSummary(
 
   const scope = held?.summary.bots?.scope ?? held?.summary.asks?.scope;
   const sameRoute = routeAtom === undefined || route === null || route === scope?.split(".", 1)[0];
-  // A -> B -> unprepared must not resurrect A while B's verification is pending.
-  if (held && selected && (!sameRoute || held.selected !== environmentId)) setHeld(undefined);
+  // Drop held state when invisible (atoms are unsubscribed so route/pairing changes are unseen)
+  // and on A -> B -> unprepared so A is never resurrected while B's verification is pending.
+  if (
+    held !== undefined &&
+    (!visible || (held !== null && selected && (!sameRoute || held.selected !== environmentId)))
+  )
+    setHeld(undefined);
   const allowed =
     visible &&
     held != null &&
@@ -207,25 +210,10 @@ export function useKeptBotSummary(
     botsExpired ? (botsExpiry ?? 0) : 0,
     asksExpired ? (asksExpiry ?? 0) : 0,
   );
-  const alreadyVerified =
-    selected &&
-    held != null &&
-    held.valid() &&
-    held.selected === environmentId &&
-    held.account === account &&
-    held.revision === revision &&
-    held.live === live &&
-    held.route === route &&
-    held.restart === restart &&
-    samePairings(held.entry, currentEntry) &&
-    !botsExpired &&
-    !asksExpired &&
-    held.summary.asks !== null;
   // oxlint-disable-next-line goat/react-effect-budget -- Restore only the summary authorized for the current pairing.
   useEffect(() => {
     if (!visible || !active || !catalogReady || persistence === undefined) return;
     if (selected && !readableNow) return;
-    if (alreadyVerified) return;
     // No prepared connection yet. Keep only an already verified projection.
     // A prepared but unauthorized route has an explicit non-matching fingerprint.
     if (live && routeAtom && route === null) return;
@@ -259,28 +247,27 @@ export function useKeptBotSummary(
         return;
       setHeld((previous) => {
         if (latest === null) return null;
-        if (
+        const keepAsks =
           preserveExistingAsks &&
+          latest.asks === null &&
           previous != null &&
           previous.selected === environmentId &&
           previous.summary.environmentId === latest.environmentId &&
           previous.summary.asks !== null &&
           previous.summary.bots?.scope === latest.bots?.scope &&
-          previous.valid()
-        ) {
-          return previous;
-        }
+          previous.account === account &&
+          previous.route === route &&
+          samePairings(previous.entry, currentEntry) &&
+          previous.valid();
         return {
           account,
           catalog: selected ? null : catalog,
           entry: currentEntry,
           revision,
-          live,
           route,
-          restart,
           valid,
           selected: environmentId,
-          summary: latest,
+          summary: keepAsks ? { ...latest, asks: previous.summary.asks } : latest,
         };
       });
     };
@@ -377,6 +364,9 @@ export function useKeptBotSummary(
       return () => {
         current = false;
         flight.botsListeners.delete(onEarlyBots);
+        if (flight.botsListeners.size === 0 && inFlightMap.get(dedupeKey) === flight) {
+          inFlightMap.delete(dedupeKey);
+        }
       };
     }
 
@@ -440,7 +430,6 @@ export function useKeptBotSummary(
     live,
     route,
     routeAtom,
-    alreadyVerified,
   ]);
   if (selected && visible && readableNow && persistence && held === undefined) return undefined;
   if (!allowed) return null;

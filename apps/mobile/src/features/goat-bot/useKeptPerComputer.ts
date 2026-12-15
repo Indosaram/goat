@@ -62,17 +62,16 @@ function parseScopedKey(key: string): {
   readonly environmentId: EnvironmentId;
   readonly owner: ExpectedPoolOwner | undefined;
 } {
-  const displayOnly = key.startsWith("display-");
-  const ownerSeparator = key.indexOf("|");
-  const envStart = key.indexOf(":") + 1;
-  const environmentId = (
-    ownerSeparator === -1 ? key.slice(envStart) : key.slice(envStart, ownerSeparator)
-  ) as EnvironmentId;
-  const owner =
-    ownerSeparator === -1
-      ? undefined
-      : (JSON.parse(key.slice(ownerSeparator + 1)) as ExpectedPoolOwner);
-  return { displayOnly, environmentId, owner };
+  const [displayOnly, computer, owner] = JSON.parse(key) as [
+    boolean,
+    string,
+    ExpectedPoolOwner | null,
+  ];
+  return {
+    displayOnly,
+    environmentId: computer.slice(computer.indexOf(":") + 1) as EnvironmentId,
+    owner: owner ?? undefined,
+  };
 }
 
 function scopedReadKey(
@@ -80,8 +79,11 @@ function scopedReadKey(
   displayOnly: boolean,
   owner?: ExpectedPoolOwner,
 ): string {
-  const base = (displayOnly ? "display-" : "") + computerKey(environmentId);
-  return owner === undefined ? base : `${base}|${JSON.stringify(expectedOwner(owner))}`;
+  return JSON.stringify([
+    displayOnly,
+    computerKey(environmentId),
+    owner === undefined ? null : expectedOwner(owner),
+  ]);
 }
 
 // Derived in the same pass as the roster's own read, so no reader shows a line after a refusal.

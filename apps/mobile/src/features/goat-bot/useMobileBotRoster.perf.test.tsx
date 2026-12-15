@@ -649,4 +649,202 @@ describe("mobile bot roster first-open performance and #6039 live path", () => {
       registry.dispose();
     }
   });
+
+  it("clears held summary when invisible (blocking A -> B -> unprepared resurrection), re-verifies on foreground, and evicts orphaned in-flight restores on unmount", async () => {
+    const { useKeptBotSummary } = await import("./useOfflineBotSummary");
+    vi.useFakeTimers({ now, toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const registry = AtomRegistry.make();
+    const accountAtom = Atom.make<string | null>("account").pipe(Atom.keepAlive);
+    const pairing = Atom.make<string | null>("a").pipe(Atom.keepAlive);
+    const disk = new Map<string, string>();
+    let asksGate: ReturnType<typeof Promise.withResolvers<void>> | null = null;
+    let scopeCalls = 0;
+    let currentScopes: string[] = ["a"];
+
+    const seedStore = createKeptSummaryStore({
+      read: async (_id, kind, scope) => disk.get(`${kind}:${scope}`) ?? null,
+      write: async (_id, kind, value, scope) => {
+        disk.set(`${kind}:${scope}`, value);
+      },
+      remove: async (_id, kind, scope) => {
+        disk.delete(`${kind}:${scope}`);
+      },
+      markPurge: async () => disk.clear(),
+      deleteSummaries: async () => disk.clear(),
+      sweep: async () => {},
+    });
+    await seedStore.keep(seedStore.lease(env), "bots", "a", now - 10, seededBots);
+    await seedStore.keep(seedStore.lease(env), "asks", "a", now - 10, seededAsks);
+
+    const store = createKeptSummaryStore({
+      read: async (_id, kind, scope) => {
+        if (kind === "asks" && asksGate !== null) await asksGate.promise;
+        return disk.get(`${kind}:${scope}`) ?? null;
+      },
+      write: async (_id, kind, value, scope) => {
+        disk.set(`${kind}:${scope}`, value);
+      },
+      remove: async (_id, kind, scope) => {
+        disk.delete(`${kind}:${scope}`);
+      },
+      markPurge: async () => disk.clear(),
+      deleteSummaries: async () => disk.clear(),
+      sweep: async () => {},
+    });
+
+    const uninstall = installKeptSummaryPersistence(registry, {
+      store,
+      accountAtom,
+      pairingAtom: () => pairing,
+      scopes: async () => {
+        scopeCalls += 1;
+        return currentScopes;
+      },
+    });
+    const stop = followKeptPerComputerCatalog(registry);
+    registry.set(catalogAtom, { isReady: true, entries: new Map([[env, { enabled: true }]]) });
+    registry.set(
+      presentationsAtom,
+      new Map([
+        [
+          env,
+          {
+            connection: { phase: "connected" },
+            serverConfig: null,
+            entry: { target: { label: "Studio" } },
+          },
+        ],
+      ]),
+    );
+
+    let summary: ReturnType<typeof useKeptBotSummary>;
+    function Probe(props: { readonly visible: boolean }) {
+      summary = useKeptBotSummary(env, props.visible, true);
+      return null;
+    }
+
+    const root = createRoot(document.createElement("div"));
+    try {
+      await act(async () =>
+        root.render(
+          <RegistryContext value={registry}>
+            <Probe visible />
+          </RegistryContext>,
+        ),
+      );
+      expect(summary?.bots?.data.map((row) => row.name)).toEqual(["GOAT", "Scout", "Echo"]);
+      expect(scopeCalls).toBe(1);
+
+      // Foreground return must re-verify credentials via scopes().
+      await act(async () => registry.set(fixture.foreground, false));
+      await act(async () => registry.set(fixture.foreground, true));
+      expect(scopeCalls).toBe(2);
+
+      // A -> hidden -> B -> unprepared -> visible must NOT resurrect pairing A.
+      await act(async () =>
+        root.render(
+          <RegistryContext value={registry}>
+            <Probe visible={false} />
+          </RegistryContext>,
+        ),
+      );
+      await act(async () => registry.set(pairing, "b"));
+      await act(async () => registry.set(pairing, null));
+      await act(async () =>
+        root.render(
+          <RegistryContext value={registry}>
+            <Probe visible />
+          </RegistryContext>,
+        ),
+      );
+      expect(summary).toBeUndefined();
+
+      // Unmount mid-flight (after earlyBots, while asks is blocked) evicts orphaned flight so
+      // remount runs a fresh scopes() check and does not reuse revoked earlyBots.
+      asksGate = Promise.withResolvers<void>();
+      await act(async () => registry.set(pairing, "a"));
+      expect(summary?.bots?.data.map((row) => row.name)).toEqual(["GOAT", "Scout", "Echo"]);
+      const callsBeforeUnmount = scopeCalls;
+      await act(async () => root.render(null));
+      currentScopes = [];
+      await act(async () =>
+        root.render(
+          <RegistryContext value={registry}>
+            <Probe visible />
+          </RegistryContext>,
+        ),
+      );
+      expect(scopeCalls).toBe(callsBeforeUnmount + 1);
+      asksGate.resolve();
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(summary).toBeNull();
+    } finally {
+      asksGate?.resolve();
+      await act(async () => root.unmount());
+      stop();
+      uninstall();
+      registry.dispose();
+    }
+  });
+
+  it("keeps restorePair serialized on rejection and supports pipe characters in EnvironmentId", async () => {
+    const asksGate = Promise.withResolvers<void>();
+    const readsStarted = Promise.withResolvers<void>();
+    let asksDone = false;
+    let purgeQueued = false;
+    let purgeStartedWhileAsksRunning = false;
+
+    const store = createKeptSummaryStore({
+      read: async (_id, kind) => {
+        if (kind === "bots") {
+          readsStarted.resolve();
+          throw new Error("bots-read-failed");
+        }
+        await asksGate.promise;
+        asksDone = true;
+        return null;
+      },
+      write: async () => {},
+      remove: async () => {},
+      markPurge: async () => {},
+      deleteSummaries: async () => {},
+      sweep: async () => {
+        if (purgeQueued && !asksDone) purgeStartedWhileAsksRunning = true;
+      },
+    });
+    const pipeEnv = EnvironmentId.make("env|with|pipes");
+    const restoring = store.restorePair(store.lease(pipeEnv), ["a"], now).catch(() => "failed");
+    await readsStarted.promise;
+    purgeQueued = true;
+    const purging = store.purge(pipeEnv);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(purgeStartedWhileAsksRunning).toBe(false);
+    asksGate.resolve();
+    expect(await restoring).toBe("failed");
+    await purging;
+    expect(asksDone).toBe(true);
+    expect(purgeStartedWhileAsksRunning).toBe(false);
+
+    // Pipe characters in EnvironmentId must not break scoped readableAtom parsing.
+    const { isComputerReadable } = await import("./useKeptPerComputer");
+    const registry = AtomRegistry.make();
+    const stop = followKeptPerComputerCatalog(registry);
+    try {
+      registry.set(catalogAtom, { isReady: true, entries: new Map([[pipeEnv, { enabled: true }]]) });
+      expect(
+        isComputerReadable(registry, pipeEnv, false, {
+          clusterId: "cluster",
+          generation: "1",
+          rosterRevision: "1",
+          nodeId: String(pipeEnv),
+        }),
+      ).toBe(true);
+    } finally {
+      stop();
+      registry.dispose();
+    }
+  });
 });

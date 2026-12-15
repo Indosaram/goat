@@ -139,9 +139,21 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
     if (!pending.has(id)) await invalidation.clear(id);
   }
 
+  async function allSettledValues<const T extends readonly Promise<unknown>[]>(
+    promises: T,
+  ): Promise<{ -readonly [K in keyof T]: Awaited<T[K]> }> {
+    const settled = await Promise.allSettled(promises);
+    for (const result of settled) {
+      if (result.status === "rejected") throw result.reason;
+    }
+    return settled.map((result) => (result as PromiseFulfilledResult<unknown>).value) as {
+      -readonly [K in keyof T]: Awaited<T[K]>;
+    };
+  }
+
   async function recoverInvalidations(id: EnvironmentId) {
     if (!invalidation) return;
-    const [globalMarked, envMarked] = await Promise.all([
+    const [globalMarked, envMarked] = await allSettledValues([
       invalidation.has(null),
       invalidation.has(id),
     ]);
@@ -162,7 +174,9 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
     now: number,
   ): Promise<KeptSummary<K> | null> {
     if (scopes.length === 0) return null;
-    const raws = await Promise.all(scopes.map((scope) => storage.read(lease.id, kind, scope)));
+    const raws = await allSettledValues(
+      scopes.map((scope) => storage.read(lease.id, kind, scope)),
+    );
     if (!isCurrent(lease)) return null;
     let newest: KeptSummary<K> | null = null;
     const staleScopes: Array<string> = [];
@@ -178,7 +192,9 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
       }
     }
     if (staleScopes.length > 0) {
-      await Promise.all(staleScopes.map((scope) => storage.remove(lease.id, kind, scope)));
+      await allSettledValues(
+        staleScopes.map((scope) => storage.remove(lease.id, kind, scope)),
+      );
     }
     return isCurrent(lease) ? newest : null;
   }
@@ -254,7 +270,7 @@ export function createKeptSummaryStore(storage: Storage, invalidation?: Invalida
           return bots;
         });
         const asksPromise = readKind(lease, "asks", scopes, now);
-        let [bots, asks] = await Promise.all([botsPromise, asksPromise]);
+        let [bots, asks] = await allSettledValues([botsPromise, asksPromise]);
         if (!isCurrent(lease)) return { bots: null, asks: null };
         if (bots !== null && asks !== null && bots.scope !== asks.scope) {
           if (bots.readAt >= asks.readAt) asks = await readKind(lease, "asks", [bots.scope], now);
