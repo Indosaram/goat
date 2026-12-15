@@ -97,3 +97,119 @@ it.effect("returns the complete direct Hub list while remote cards hold shell, l
     expect((yield* Fiber.join(read)).bots.map(b => b.botId)).toEqual(["mapped", "ops"]);
     expect(readyBeforeCatchup).toBe(true);
   }));
+
+for (const [label, profile] of Object.entries({
+  "wrong physical ID": { ...member, botId: "other" },
+  "archived member": { ...member, archivedAt: "2026-12-01T00:00:00Z" },
+  "unknown role": { ...member, role: "guest" },
+  "second main": { ...member, role: "main" },
+  "malformed profile": { ...member, face: null },
+  "duplicate thread": { ...member, sessionThreadId: main.sessionThreadId },
+  "remote session": { ...member, sessionThreadId: "goat2-remote:peer:desk" },
+  "remote tab": { ...member, chatTabs: [{ threadId: "goat2-remote:peer:desk" }] },
+})) {
+  it.effect("withholds the list for a " + label, () => Effect.gen(function* () {
+    const { status, list, bot, changed } = yield* setup;
+    status(owner);
+    bot(main);
+    bot(profile);
+    yield* changed;
+    yield* changed;
+    const read = yield* list();
+    yield* flush;
+    expect(read.pollUnsafe()).toBeUndefined();
+  }));
+}
+
+it.effect("an interrupted shell cannot fill its successor's missing profile", () =>
+  Effect.gen(function* () {
+    const { status, list, bot, changed, shell, open } = yield* setup;
+    status(owner);
+    bot(main);
+    yield* changed;
+    const interrupted = yield* list();
+    yield* flush;
+    yield* Fiber.interrupt(shell);
+    expect((yield* Fiber.await(interrupted))._tag).toBe("Failure");
+    const next = yield* open;
+    const read = yield* list();
+    next.bot(member);
+    yield* changed;
+    yield* flush;
+    expect(read.pollUnsafe()).toBeUndefined();
+    next.bot({ ...main, name: "New" });
+    yield* changed;
+    yield* flush;
+    expect(read.pollUnsafe()).toBeDefined();
+    expect((yield* Fiber.join(read)).bots.map(b => b.name)).toEqual(["New", "Ops"]);
+  }));
+
+it.effect("does not return a partial direct list when its snapshot wait expires", () =>
+  Effect.gen(function* () {
+    const { status, list, bot, changed } = yield* setup;
+    status(owner);
+    bot(main);
+    yield* changed;
+    const read = yield* list();
+    yield* flush;
+    yield* TestClock.adjust("3 seconds");
+    expect((yield* Fiber.await(read))._tag).toBe("Failure");
+  }));
+
+for (const [label, next] of Object.entries({
+  cluster: { ...owner, clusterId: "other" },
+  generation: { ...owner, generation: "3" },
+  revision: { ...owner, rosterRevision: "8" },
+  node: { ...owner, nodeId: "secondary" },
+  mappings: { ...owner, roster: { "a/goat": "ops", "b/ops": "mapped" } },
+  malformed: { ...owner, roster: { "a/goat": "mapped", "b/ops": "mapped" } },
+  preparing: { ...owner, phase: "preparing" },
+  loss: undefined,
+})) {
+  it.effect("does not mix profiles across a change in owner " + label, () => Effect.gen(function* () {
+    const { status, list, bot, changed } = yield* setup;
+    status(owner);
+    const read = yield* list();
+    bot(main);
+    status(next);
+    status(owner);
+    bot(member);
+    yield* changed;
+    yield* changed;
+    yield* flush;
+    expect(read.pollUnsafe()).toBeUndefined();
+  }));
+}
+
+for (const event of ["bot_removed", "cards_reset", "status_error", "poolMain"]) {
+  it.effect("rejects queued completeness after " + event, () => Effect.gen(function* () {
+    const { status, list, bot, changed, host, statusId, push } = yield* setup;
+    status(owner);
+    const read = yield* list();
+    bot(main);
+    bot(member);
+    if (event === "status_error") {
+      host.push({ type: "error", subId: statusId, code: "not_available", message: "ended" });
+    } else if (event === "poolMain") {
+      status(owner, { poolMain: { nodeId: "machine", botId: "mapped" } });
+    } else {
+      push(event, { botId: "mapped", epoch: "new" });
+    }
+    yield* changed;
+    yield* changed;
+    yield* flush;
+    expect(read.pollUnsafe()).toBeUndefined();
+  }));
+}
+
+it.effect("a closed wire cannot publish an initial list", () =>
+  Effect.gen(function* () {
+    const { status, list, bot, host, changed } = yield* setup;
+    status(owner);
+    const read = yield* list();
+    bot(main);
+    yield* changed;
+    bot(member);
+    host.drop();
+    expect((yield* Fiber.await(read))._tag).toBe("Failure");
+  }));
