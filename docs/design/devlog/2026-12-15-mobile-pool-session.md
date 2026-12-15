@@ -16,3 +16,13 @@ Exercise a candidate loss, a winning replacement, a probe, denial and close
 with synthetic data and the production session and supervisor. Check route
 selection, pending sends, package types and the roaming regression suites.
 Integration owns native evidence and landing.
+
+## Red with unchanged production code
+
+Observed with pnpm --filter @goat/mobile test --maxWorkers=4 mobilePoolOwner.session
+on 47deaa3d56 production code. All three regressions failed. With the path
+decision held until after the status reply, the direct candidate published
+generation 9 early. After the relay candidate lost, the supervisor still held
+the original session but generation 2 had no route. After a session probe,
+denying the permanent subscription still left generation 1 routable.
+The harness uses Driver.make, EnvironmentSupervisor.make and TestClock.

@@ -1,0 +1,143 @@
+import { expect, it, vi } from "vite-plus/test";
+import { Effect, Layer, Option, SubscriptionRef } from "effect";
+import * as TestClock from "effect/testing/TestClock";
+import { EnvironmentId } from "@goat2/contracts";
+import { EnvironmentSupervisor, Goat2PenConnectionTarget } from "@goat2/client-runtime/connection";
+import { ClientCapabilities } from "@goat2/client-runtime/platform";
+import * as Driver from "../../../../../packages/client-runtime/src/connection/driver";
+import * as Resolver from "../../../../../packages/client-runtime/src/connection/resolver";
+import { PEN_UPGRADE_SCHEDULE_MS } from "../../../../../packages/client-runtime/src/connection/connectedLease";
+import { awaitState, makeHarness } from "../../../../../packages/client-runtime/src/connection/supervisorTestSupport";
+import { makeHostDouble } from "../../../../../packages/client-runtime/src/goat2/testing/hostDouble";
+import * as RpcHttp from "../../../../../packages/client-runtime/src/rpc/http";
+import * as RpcSession from "../../../../../packages/client-runtime/src/rpc/session";
+import { mobilePoolRoute, poolOwnerSnapshot, routeStillLive, subscribePoolOwners } from "./mobilePoolOwner";
+import { attachMobileProactiveSocket, hasActiveProactiveSocket } from "./proactiveClient";
+
+vi.mock("../../lib/uuid", () => ({ uuidv4: () => "request" }));
+
+const id = EnvironmentId.make("machine");
+const target = new Goat2PenConnectionTarget({
+  environmentId: id, label: "Machine", connectionId: "pen", nodeId: "transport",
+  noisePub: "pub", relays: [], phoneKeyRef: "ref",
+});
+const entry = { environmentId: id, primary: false, connected: true, supportsChannelLedger: true };
+const route = () => mobilePoolRoute([entry], entry);
+const owner = (generation: string) => ({
+  v: 1, phase: "ready", clusterId: "cluster", nodeId: id, generation,
+  rosterRevision: "1", roster: { "a/goat": "mapped" },
+});
+
+// Only the transport is synthetic. Each dial gets the same tap as platform.ts.
+// TestClock and a fixed random draw put the upgrade at the first scheduled delay.
+const connect = (upgrade: "direct" | "relay", initial = true) => Effect.gen(function* () {
+  const hosts: ReturnType<typeof makeHostDouble>[] = [];
+  const pathRead = Promise.withResolvers<void>();
+  const driver = yield* Driver.make.pipe(Effect.provide(Layer.mergeAll(
+    Layer.mock(Resolver.ConnectionResolver)({ prepare: () => Effect.die("unexpected lookup") }),
+    Layer.mock(RpcSession.RpcSessionFactory)({ connect: () => Effect.die("unexpected legacy dial") }),
+    Layer.succeed(ClientCapabilities.PrimaryEnvironmentAuth, { bearerToken: Effect.succeed(Option.none()) }),
+    RpcHttp.layerRemoteHttpClient(() => Promise.reject(new Error("unexpected HTTP"))),
+    Layer.succeed(ClientCapabilities.Goat2PenSocket, {
+      open(machine, options) {
+        const path = options?.preferDirect ? upgrade : "relay";
+        const generation = options?.preferDirect ? "9" : "1";
+        const host = makeHostDouble({
+          subscriptions: {
+            subscribe_fleet: [{ type: "fleet", snapshot: { machines: [] } }],
+            subscribe_providers: [{ type: "providers", providers: [] }],
+            subscribe_settings: [{ type: "error", code: "not_available", message: "no settings" }],
+            subscribe_host_status: [],
+          },
+          onSend(frame, { push }) {
+            if (frame.type === "subscribe_host_status" && initial)
+              push({ type: "host_status", subId: frame.subId, poolOwner: owner(generation) });
+          },
+        });
+        hosts.push(host);
+        attachMobileProactiveSocket(host.socket, machine.environmentId, machine.nodeId);
+        return Object.assign(host.socket, { penPath: async () => {
+          if (options?.preferDirect) await pathRead.promise;
+          return path;
+        } });
+      },
+    }),
+  )));
+  const harness = yield* makeHarness({ random: 0.5 });
+  const supervisor = yield* EnvironmentSupervisor.make(
+    { target, profile: Option.none(), enabled: true }, { initiallyDesired: true },
+  ).pipe(Effect.provideService(Driver.ConnectionDriver, driver), Effect.provide(harness.dependencies));
+  yield* awaitState(supervisor.state, (state) => state.phase === "connected");
+  yield* TestClock.adjust(1);
+  const session = Option.getOrThrow(yield* SubscriptionRef.get(supervisor.session));
+  const host = hosts[0]!;
+  const statuses = () => host.sent.filter((frame) => frame.type === "subscribe_host_status");
+  const subId = statuses()[0]!.subId;
+  const refresh = (generation: string) => host.push({ type: "host_status", subId, poolOwner: owner(generation) });
+  const deny = () => host.push({ type: "error", subId, code: "permission_denied", message: "Denied" });
+  const race = Effect.gen(function* () {
+    yield* TestClock.adjust(PEN_UPGRADE_SCHEDULE_MS[0]);
+    expect(hosts).toHaveLength(2);
+    expect(hosts[1]!.sent.some((f) => f.type === "subscribe_host_status")).toBe(true);
+    const during = poolOwnerSnapshot();
+    pathRead.resolve();
+    yield* TestClock.adjust(1);
+    return during;
+  });
+  return { race, hosts, host, supervisor, session, statuses, subId, refresh, deny };
+});
+
+it("keeps A through a losing relay upgrade and accepts its next generation", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const { race, hosts, session, supervisor, refresh } = yield* connect("relay");
+    expect(route()?.owner.generation).toBe("1");
+    const before = poolOwnerSnapshot();
+    const during = yield* race;
+    expect(hosts[1]!.socket.readyState).toBe(3);
+    expect(Option.getOrThrow(yield* SubscriptionRef.get(supervisor.session))).toBe(session);
+    const after = poolOwnerSnapshot();
+    refresh("2");
+    expect(route()?.owner.generation).toBe("2");
+    expect(during).toBe(before);
+    expect(after).toBe(before);
+  })).pipe(Effect.provide(TestClock.layer())));
+});
+
+it("a one-shot probe cannot hide denial of the permanent subscription", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const { session, statuses, deny, refresh } = yield* connect("relay");
+    const grant = route()!;
+    expect(grant.owner.generation).toBe("1");
+    expect(statuses()).toHaveLength(1);
+    yield* session.probe;
+    expect(statuses()).toHaveLength(2);
+    deny();
+    expect(route()).toBeNull();
+    expect(routeStillLive(grant, id)).toBe(false);
+    refresh("3");
+    expect(route()).toBeNull();
+  })).pipe(Effect.provide(TestClock.layer())));
+});
+
+it("publishes an already answered direct replacement once and fences its close", async () => {
+  await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const { race, hosts, supervisor, refresh } = yield* connect("direct");
+    const seen: (string | undefined)[] = [];
+    const stop = subscribePoolOwners(() => seen.push(route()?.owner.generation));
+    try {
+      refresh("1");
+      const before = poolOwnerSnapshot();
+      const during = yield* race;
+      expect(during).toBe(before);
+      expect((yield* SubscriptionRef.get(supervisor.state)).generation).toBe(2);
+      expect(hosts[0]!.socket.readyState).toBe(3);
+      expect(seen).toEqual(["9"]);
+      expect(hasActiveProactiveSocket(id)).toBe(true);
+      hosts[1]!.drop();
+      expect(route()).toBeNull();
+      expect(hasActiveProactiveSocket(id)).toBe(false);
+    } finally {
+      stop();
+    }
+  })).pipe(Effect.provide(TestClock.layer())));
+});
