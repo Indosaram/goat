@@ -1,8 +1,9 @@
 //! Retries, errors, approval and question requests, and async subagent snapshots.
 
 use goat2_contracts::{
-    ProviderFailure, ProviderRequestKind, ProviderRetry, RequestId, RequestKind, SubagentOrigin,
-    TurnItemBody, TurnItemStatus, UserInputOption, UserInputQuestion,
+    ApprovalDecision, ApprovalOption, ProviderFailure, ProviderRequestKind, ProviderRetry,
+    RequestId, RequestKind, SubagentOrigin, TurnItemBody, TurnItemStatus, UserInputOption,
+    UserInputQuestion,
 };
 use goat2_engine_api::EngineEvent;
 use serde_json::Value;
@@ -142,6 +143,18 @@ impl Translator {
                 head.strip_prefix(MHC_PERMISSION_TITLE),
                 Some("edit" | "write")
             );
+            // A prompt GOAT never remembers gets no "for session" choice, which would do nothing
+            // (as Codex's `command_options` when session approval is disallowed). The key is the
+            // one the pump caches under.
+            let cacheable = !super::super::session::is_non_cacheable_approval(
+                s(event, "title").unwrap_or(""),
+                s(event, "message").unwrap_or(""),
+            );
+            let option = |decision, label: &str| ApprovalOption {
+                decision,
+                label: label.to_owned(),
+                warning: None,
+            };
             let body = TurnItemBody::ApprovalRequest {
                 request_id,
                 request_kind: if file {
@@ -151,7 +164,13 @@ impl Translator {
                 },
                 prompt: Some(detail.to_owned()),
                 reason: None,
-                options: None,
+                options: (!cacheable).then(|| {
+                    vec![
+                        option(ApprovalDecision::Accept, "Allow"),
+                        option(ApprovalDecision::Decline, "Decline"),
+                        option(ApprovalDecision::Cancel, "Cancel"),
+                    ]
+                }),
             };
             let opened = self.open_request(
                 turn,

@@ -45,9 +45,12 @@ const DELEGATION_TOOLS: &[&str] = &[
 /// mhc's computer-use tools (maho-browser), always excluded: GOAT has no computer use for mhc.
 const COMPUTER_TOOLS: &[&str] = &["computer", "computer_actions"];
 
-/// `goat_describe` only reads GOAT's catalog, so it runs without a prompt in every mode (as
-/// `GOAT_MCP_READ_ONLY_ALLOWED_TOOLS` does for Claude). mhc names MCP tools `mcp_<server>_<tool>`.
-const DESCRIBE_ALLOW_RULE: &str = "mcp_goat_goat_describe=allow";
+/// Tools that run without a prompt in every mode. `goat_describe` only reads GOAT's catalog (as
+/// `GOAT_MCP_READ_ONLY_ALLOWED_TOOLS` does for Claude); mhc names MCP tools `mcp_<server>_<tool>`.
+/// `todo` only records the agent's task list in the session (maho-ext-todotools `tools_todo.rs`),
+/// and `tool_search` only searches the deferred-tool catalog and activates nothing
+/// (maho-ext-tool-search `tool.rs`); both are in mhc's `INTERNAL_PERMISSION_TOOLS`.
+const ALLOW_RULES: &str = "mcp_goat_goat_describe=allow,todo=allow,tool_search=allow";
 
 /// Plan mode never edits or runs commands; mhc's `edit` permission covers edit, write,
 /// apply_patch and multiedit.
@@ -134,9 +137,9 @@ pub(super) fn permission_args(runtime_mode: &RuntimeMode, plan: bool) -> [String
         }
     };
     let rules = if plan {
-        format!("{DESCRIBE_ALLOW_RULE},{PLAN_DENY_RULES}")
+        format!("{ALLOW_RULES},{PLAN_DENY_RULES}")
     } else {
-        DESCRIBE_ALLOW_RULE.to_owned()
+        ALLOW_RULES.to_owned()
     };
     [
         "--permission-preset".into(),

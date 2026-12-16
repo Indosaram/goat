@@ -1,7 +1,7 @@
 //! mhc permission prompts: an exact-shape `select` under the mhc driver opens an approval, every
 //! other select stays a question, and Pi and OmO requests are projected as before.
 use super::*;
-use goat2_contracts::{ProviderRequestKind, RequestKind};
+use goat2_contracts::{ApprovalDecision, ProviderRequestKind, RequestKind};
 use serde_json::json;
 
 const EDIT_TITLE: &str = "Permission required: edit\n\nFile: a.txt\n\nPatterns:\n  - a.txt";
@@ -69,6 +69,40 @@ fn mhc_permission_select_opens_an_approval() {
             request_kind: ProviderRequestKind::Command,
             ..
         }
+    ));
+}
+
+/// A prompt GOAT never caches offers no "for session" choice; a cacheable one keeps the default set.
+#[test]
+fn uncacheable_mhc_permission_offers_no_session_choice() {
+    for title in [
+        "Permission required: task\n\nTool: task\n\nPatterns:\n  - *",
+        "Permission required: mcp_goat_goat_call\n\nTool: mcp_goat_goat_call\n\nPatterns:\n  - thread.rename",
+    ] {
+        let (kind, item) = opened("mhc", select(title, &OPTIONS));
+        assert_eq!(kind, RequestKind::Approval, "{title:?}");
+        let TurnItemBody::ApprovalRequest { options, .. } = item.body else {
+            panic!("{title:?}: expected ApprovalRequest")
+        };
+        let decisions: Vec<_> = options
+            .expect("explicit options")
+            .into_iter()
+            .map(|option| option.decision)
+            .collect();
+        assert_eq!(
+            decisions,
+            [
+                ApprovalDecision::Accept,
+                ApprovalDecision::Decline,
+                ApprovalDecision::Cancel
+            ],
+            "{title:?}"
+        );
+    }
+    let (_, item) = opened("mhc", select(EDIT_TITLE, &OPTIONS));
+    assert!(matches!(
+        item.body,
+        TurnItemBody::ApprovalRequest { options: None, .. }
     ));
 }
 

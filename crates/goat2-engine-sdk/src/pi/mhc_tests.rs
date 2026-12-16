@@ -209,7 +209,7 @@ async fn mhc_full_access_argv_has_one_permission_preset_rule_and_exclusion() {
             "--permission-preset",
             "full-access",
             "--permission",
-            "mcp_goat_goat_describe=allow",
+            "mcp_goat_goat_describe=allow,todo=allow,tool_search=allow",
             "--exclude-tools",
             "computer,computer_actions",
         ])
@@ -230,7 +230,7 @@ async fn mhc_plan_mode_is_read_only_with_edit_and_shell_denied_even_on_full_acce
     assert_eq!(value_after(&argv, "--permission-preset"), "read-only");
     assert_eq!(
         value_after(&argv, "--permission"),
-        "mcp_goat_goat_describe=allow,edit=deny,bash=deny,eval=deny,ast_grep_replace=deny"
+        "mcp_goat_goat_describe=allow,todo=allow,tool_search=allow,edit=deny,bash=deny,eval=deny,ast_grep_replace=deny"
     );
     handle.session.shutdown().await;
 }
@@ -251,7 +251,7 @@ fn runtime_modes_map_to_mhc_permission_presets() {
                 "--permission-preset",
                 preset,
                 "--permission",
-                "mcp_goat_goat_describe=allow"
+                "mcp_goat_goat_describe=allow,todo=allow,tool_search=allow"
             ]),
             "{mode:?}"
         );
@@ -274,7 +274,7 @@ fn plan_mode_overrides_every_runtime_mode() {
                 "--permission-preset",
                 "read-only",
                 "--permission",
-                "mcp_goat_goat_describe=allow,edit=deny,bash=deny,eval=deny,ast_grep_replace=deny"
+                "mcp_goat_goat_describe=allow,todo=allow,tool_search=allow,edit=deny,bash=deny,eval=deny,ast_grep_replace=deny"
             ]),
             "{mode:?}"
         );

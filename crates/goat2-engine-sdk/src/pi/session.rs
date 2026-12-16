@@ -72,7 +72,7 @@ impl Drop for CustomAnswers {
 /// `goat_call` key cannot distinguish different future cells. mhc permission prompts carry the
 /// tool and its details in the title; one whose only pattern is `*` names no operation, so
 /// approving it for the session would approve every later call of that tool.
-fn is_non_cacheable_approval(title: &str, message: &str) -> bool {
+pub(super) fn is_non_cacheable_approval(title: &str, message: &str) -> bool {
     matches!(
         title,
         "Allow Screen tool?" | "Allow mcp__goat__goat_screen_run?" | "Allow mcp__goat__goat_call?"
