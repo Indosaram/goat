@@ -61,7 +61,15 @@ fn session_spec(path: &CliPath) -> SessionSpec {
         launch: Some(LaunchSpec {
             binary: None,
             args: vec![],
-            env: path.env().into_iter().collect(),
+            // The recorder needs sed, cut, grep and env after the fixture's own folders.
+            env: path
+                .env()
+                .into_iter()
+                .map(|(name, value)| match name.as_str() {
+                    "PATH" => (name, format!("{value}:/usr/bin:/bin")),
+                    _ => (name, value),
+                })
+                .collect(),
         }),
         home: None,
         shared_home: None,
@@ -352,6 +360,18 @@ async fn mhc_start_refuses_a_permission_override_before_spawning() {
 
     assert!(matches!(result, Err(EngineError::StartFailed(_))));
     assert!(!path.root.join("marker.argv").exists());
+}
+
+#[tokio::test]
+async fn mhc_mcp_config_is_removed_when_start_fails_after_writing_it() {
+    // Answers get_state without a session file, so start fails after the config was written.
+    let no_session = RECORDING.replace(r#""data":{"sessionFile":"ok"}"#, r#""data":{}"#);
+    let path = CliPath::new("mhc", &[no_session.as_str()]);
+    let result = start(&path, PiProfile::Mhc, |_| {}).await;
+
+    assert!(matches!(result, Err(EngineError::StartFailed(_))));
+    let config_path = PathBuf::from(value_after(&recorded_argv(&path), "--mcp-config"));
+    assert!(!config_path.exists(), "{config_path:?} left behind");
 }
 
 #[test]
