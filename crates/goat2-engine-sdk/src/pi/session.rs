@@ -1,5 +1,8 @@
 //! Pi RPC process and session lifecycle, ported from v1 rpc.ts and adapter.ts.
-use super::{events::Translator, extension, resolve_launch_args};
+use super::{
+    events::{MHC_ALLOW_ONCE, MHC_DENY, Translator},
+    extension, resolve_launch_args,
+};
 use crate::{
     attachments::AttachmentResolver,
     jsonl::{CallError, Connection, Dialect, Inbound, RemoteError},
@@ -66,12 +69,15 @@ impl Drop for CustomAnswers {
 }
 /// Screen tool and generic `goat_call` confirmations must never be cached across calls on
 /// `AcceptForSession` (matching Claude's `suppress_always_allow`): a scrubbed screen prompt or
-/// `goat_call` key cannot distinguish different future cells.
+/// `goat_call` key cannot distinguish different future cells. mhc permission prompts carry the
+/// tool and its details in the title.
 fn is_non_cacheable_approval(title: &str, message: &str) -> bool {
     matches!(
         title,
         "Allow Screen tool?" | "Allow mcp__goat__goat_screen_run?" | "Allow mcp__goat__goat_call?"
-    ) || message.contains("goat_screen_run")
+    ) || title.starts_with("Permission required: mcp_goat_goat_screen_run")
+        || title.starts_with("Permission required: mcp_goat_goat_call")
+        || message.contains("goat_screen_run")
         || message.contains("screen.run")
         || message.contains("Tool: goat.goat_call")
 }
@@ -285,6 +291,8 @@ enum PendingPrompt {
 struct UiRequest {
     runless: bool,
     method: String,
+    /// An mhc permission prompt: a `select` answered as an approval.
+    permission: bool,
     approval_key: (String, String),
     token: String,
     deadline: Option<tokio::time::Instant>,

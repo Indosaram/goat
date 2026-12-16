@@ -256,6 +256,142 @@ async fn busy_probe_waits_and_new_activity_invalidates_retry() {
     }
 }
 
+fn mhc_permission_request(title: &str) -> UiRequest {
+    UiRequest {
+        runless: false,
+        method: "select".into(),
+        permission: true,
+        approval_key: (title.to_owned(), String::new()),
+        token: "token".into(),
+        deadline: None,
+        expiry: None,
+        route: None,
+    }
+}
+
+#[tokio::test]
+async fn mhc_permission_decisions_answer_with_mhc_option_text() {
+    let (session, mut outbound) = test_session();
+    for (key, outcome, expected) in [
+        (
+            "once",
+            RequestOutcome::Accept,
+            json!({"value":"Allow once"}),
+        ),
+        (
+            "session",
+            RequestOutcome::AcceptForSession,
+            json!({"value":"Allow once"}),
+        ),
+        ("deny", RequestOutcome::Decline, json!({"value":"Deny"})),
+        ("cancel", RequestOutcome::Cancel, json!({"cancelled":true})),
+    ] {
+        let title = format!("Permission required: edit\n\nFile: {key}.txt");
+        session
+            .shared
+            .lock()
+            .await
+            .requests
+            .insert(key.into(), mhc_permission_request(&title));
+        session
+            .answer_request(
+                key,
+                RequestAnswer {
+                    outcome,
+                    text: None,
+                    answers: None,
+                },
+            )
+            .await
+            .unwrap();
+        let Inbound::Record(response) = outbound.recv().await.unwrap() else {
+            panic!("expected response for {key}")
+        };
+        let mut want = json!({"type":"extension_ui_response","id":key});
+        want.as_object_mut()
+            .unwrap()
+            .extend(expected.as_object().unwrap().clone());
+        assert_eq!(response, want, "{key}");
+    }
+    let state = session.shared.lock().await;
+    let cached = |key: &str| {
+        state.approvals.contains(&(
+            format!("Permission required: edit\n\nFile: {key}.txt"),
+            String::new(),
+        ))
+    };
+    assert!(
+        cached("session"),
+        "accept for session is remembered by GOAT"
+    );
+    assert!(!cached("once") && !cached("deny") && !cached("cancel"));
+    assert!(state.requests.is_empty());
+    drop(state);
+    session.shutdown().await;
+}
+
+#[test]
+fn mhc_goat_call_and_screen_permissions_are_never_session_cached() {
+    for title in [
+        "Permission required: mcp_goat_goat_call\n\nPatterns:\n  - thread.rename",
+        "Permission required: mcp_goat_goat_screen_run\n\nTool: goat_screen_run",
+    ] {
+        assert!(is_non_cacheable_approval(title, ""), "{title:?}");
+    }
+    assert!(!is_non_cacheable_approval(
+        "Permission required: edit\n\nFile: a.txt",
+        ""
+    ));
+}
+
+#[tokio::test]
+async fn cached_mhc_permission_is_answered_allow_once_without_a_request() {
+    let (session, mut outbound) = test_session();
+    let title = "Permission required: edit\n\nFile: a.txt";
+    {
+        let mut state = session.shared.lock().await;
+        state.translator = Translator::new(
+            ThreadId::from("test"),
+            "engine".into(),
+            "mhc",
+            "test".into(),
+        );
+        state.approvals.insert((title.to_owned(), String::new()));
+    }
+    let (in_tx, in_rx) = mpsc::unbounded_channel();
+    let (event_tx, mut events) = mpsc::unbounded_channel();
+    let task = tokio::spawn(pump(
+        in_rx,
+        VecDeque::new(),
+        session.shared.clone(),
+        event_tx,
+        session.client.clone(),
+    ));
+    in_tx
+        .send(Inbound::Record(json!({
+            "type":"extension_ui_request","id":"cached","method":"select","title":title,
+            "options":["Allow once","Allow always","Deny","Deny with feedback"]
+        })))
+        .unwrap();
+    pumped(&session, &in_tx).await;
+    let Inbound::Record(response) = outbound.recv().await.unwrap() else {
+        panic!("expected response")
+    };
+    assert_eq!(
+        response,
+        json!({"type":"extension_ui_response","id":"cached","value":"Allow once"})
+    );
+    assert!(!session.shared.lock().await.requests.contains_key("cached"));
+    drop(in_tx);
+    task.await.unwrap();
+    assert!(
+        !std::iter::from_fn(|| events.try_recv().ok())
+            .any(|event| matches!(event, EngineEvent::RequestOpened { .. })),
+        "a cached approval opens no request"
+    );
+    session.shutdown().await;
+}
+
 fn test_session() -> (PiSession, mpsc::UnboundedReceiver<Inbound>) {
     let (session, outbound, _) = test_session_with_events();
     (session, outbound)
@@ -641,6 +777,7 @@ fn request(expiry: Option<tokio::task::AbortHandle>) -> UiRequest {
     UiRequest {
         runless: false,
         method: "select".into(),
+        permission: false,
         approval_key: (String::new(), String::new()),
         token: "token".into(),
         deadline: None,
@@ -869,6 +1006,7 @@ async fn start_ack_watch_preserves_open_dialog_and_ignores_late_timer_after_ack(
             UiRequest {
                 runless: false,
                 method: "input".into(),
+                permission: false,
                 approval_key: (String::new(), String::new()),
                 token: "token".into(),
                 deadline: None,
@@ -1422,6 +1560,7 @@ async fn accept_for_session_does_not_cache_screen_or_goat_call_confirm() {
             UiRequest {
                 runless: false,
                 method: "confirm".into(),
+                permission: false,
                 approval_key: screen_key.clone(),
                 token: "tok-1".into(),
                 deadline: None,
@@ -1434,6 +1573,7 @@ async fn accept_for_session_does_not_cache_screen_or_goat_call_confirm() {
             UiRequest {
                 runless: false,
                 method: "confirm".into(),
+                permission: false,
                 approval_key: bash_key.clone(),
                 token: "tok-2".into(),
                 deadline: None,
