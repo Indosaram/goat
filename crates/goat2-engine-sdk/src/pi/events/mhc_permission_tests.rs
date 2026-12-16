@@ -77,6 +77,8 @@ fn mhc_selects_without_the_exact_permission_shape_stay_questions() {
     for (title, options) in [
         ("Pick a color", OPTIONS.to_vec()),
         ("Permission required: edit", vec!["Allow once", "Deny"]),
+        ("Permission required: edit", OPTIONS.to_vec()),
+        ("Permission required: edit\n\n \n", OPTIONS.to_vec()),
         (
             EDIT_TITLE,
             vec![

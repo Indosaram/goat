@@ -70,13 +70,18 @@ impl Drop for CustomAnswers {
 /// Screen tool and generic `goat_call` confirmations must never be cached across calls on
 /// `AcceptForSession` (matching Claude's `suppress_always_allow`): a scrubbed screen prompt or
 /// `goat_call` key cannot distinguish different future cells. mhc permission prompts carry the
-/// tool and its details in the title.
+/// tool and its details in the title; one whose only pattern is `*` names no operation, so
+/// approving it for the session would approve every later call of that tool.
 fn is_non_cacheable_approval(title: &str, message: &str) -> bool {
     matches!(
         title,
         "Allow Screen tool?" | "Allow mcp__goat__goat_screen_run?" | "Allow mcp__goat__goat_call?"
     ) || title.starts_with("Permission required: mcp_goat_goat_screen_run")
         || title.starts_with("Permission required: mcp_goat_goat_call")
+        || (title.starts_with("Permission required: ")
+            && title
+                .rsplit_once("\n\nPatterns:\n")
+                .is_some_and(|(_, patterns)| patterns.lines().eq(["  - *"])))
         || message.contains("goat_screen_run")
         || message.contains("screen.run")
         || message.contains("Tool: goat.goat_call")

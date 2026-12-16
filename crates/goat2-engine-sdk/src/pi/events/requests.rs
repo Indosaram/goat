@@ -20,7 +20,7 @@ const MHC_PERMISSION_TITLE: &str = "Permission required: ";
 
 impl Translator {
     /// An mhc permission prompt, recognized by its exact shape only: a `select` titled
-    /// `Permission required: <permission>` (then `\n\n` and the details) offering "Allow once",
+    /// `Permission required: <permission>`, then `\n\n` and at least one detail line, offering "Allow once",
     /// "Allow always", at most one wider-scope label, "Deny" and "Deny with feedback".
     /// Returns the title's first line and the details. Pi and OmO selects are never prompts.
     pub(in crate::pi) fn mhc_permission<'a>(&self, event: &'a Value) -> Option<(&'a str, &'a str)> {
@@ -28,7 +28,7 @@ impl Translator {
             return None;
         }
         let title = s(event, "title")?;
-        let (head, detail) = title.split_once("\n\n").unwrap_or((title, ""));
+        let (head, detail) = title.split_once("\n\n")?;
         let name = head.strip_prefix(MHC_PERMISSION_TITLE)?;
         let options = event
             .get("options")?
@@ -58,7 +58,8 @@ impl Translator {
             ] => !wider.trim().is_empty() && !known.contains(wider),
             _ => false,
         };
-        (shape && !name.trim().is_empty() && !name.contains('\n')).then_some((head, detail))
+        (shape && !name.trim().is_empty() && !name.contains('\n') && !detail.trim().is_empty())
+            .then_some((head, detail))
     }
     pub(super) fn retry_item(
         &mut self,
@@ -141,11 +142,6 @@ impl Translator {
                 head.strip_prefix(MHC_PERMISSION_TITLE),
                 Some("edit" | "write")
             );
-            let prompt = if detail.trim().is_empty() {
-                head
-            } else {
-                detail
-            };
             let body = TurnItemBody::ApprovalRequest {
                 request_id,
                 request_kind: if file {
@@ -153,7 +149,7 @@ impl Translator {
                 } else {
                     ProviderRequestKind::Command
                 },
-                prompt: Some(prompt.to_owned()),
+                prompt: Some(detail.to_owned()),
                 reason: None,
                 options: None,
             };
@@ -162,7 +158,7 @@ impl Translator {
                 id,
                 head,
                 RequestKind::Approval,
-                prompt.to_owned(),
+                detail.to_owned(),
                 body,
             );
             out.push(opened);

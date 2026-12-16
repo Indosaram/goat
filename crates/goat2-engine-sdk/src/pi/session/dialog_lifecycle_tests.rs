@@ -338,10 +338,19 @@ fn mhc_goat_call_and_screen_permissions_are_never_session_cached() {
     ] {
         assert!(is_non_cacheable_approval(title, ""), "{title:?}");
     }
-    assert!(!is_non_cacheable_approval(
-        "Permission required: edit\n\nFile: a.txt",
+    // A prompt that names no operation (`Patterns: *`, e.g. `eval`) would approve every later call.
+    assert!(is_non_cacheable_approval(
+        "Permission required: eval\n\nTool: eval\n\nPatterns:\n  - *",
         ""
     ));
+    for title in [
+        "Permission required: edit\n\nFile: a.txt",
+        "Permission required: edit\n\nFile: a.txt\n\nPatterns:\n  - a.txt",
+        "Permission required: read\n\nPath: *\n\nPatterns:\n  - *\n  - b",
+        "Permission required: bash\n\nCommand: $ ls *\n\nPatterns:\n  - ls *",
+    ] {
+        assert!(!is_non_cacheable_approval(title, ""), "{title:?}");
+    }
 }
 
 #[tokio::test]
