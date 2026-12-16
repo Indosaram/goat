@@ -1,0 +1,182 @@
+//! The mhc launch profile. mhc loads no TypeScript extension, so GOAT reaches it through mhc's own
+//! launch flags instead of `pi-goat-mcp-extension.ts`: GOAT's MCP server and the thread's external
+//! servers go in one private `--mcp-config` file (never argv or env, so the agent's shell cannot
+//! print the bearer token), the runtime and plan modes map to `--permission-preset` and
+//! `--permission`, and the subagent limit and the computer-use ban map to one `--exclude-tools`.
+
+use super::LAUNCH_VALUE_OPTIONS;
+use goat2_contracts::RuntimeMode;
+use goat2_engine_api::{ExternalMcpTransport, McpEndpoint, ResolvedExternalMcpServer};
+use serde_json::{Map, Value, json};
+use std::collections::HashSet;
+
+/// Options GOAT sets for mhc itself: a user value would replace GOAT's MCP servers or permissions,
+/// and mhc rejects GOAT's TypeScript extension.
+const RESERVED_LAUNCH_OPTIONS: &[&str] = &[
+    "--mcp-config",
+    "--permission",
+    "--permission-preset",
+    "--extension",
+    "-e",
+];
+
+/// mhc's delegation tools: maho-task `TOOL_NAMES`, maho-team `TOOL_NAMES`, `workpool` and
+/// `workflow`. mhc matches `--exclude-tools` names exactly (no patterns), so each is listed.
+const DELEGATION_TOOLS: &[&str] = &[
+    "task",
+    "task_output",
+    "task_list",
+    "task_resume",
+    "task_cancel",
+    "task_send",
+    "team_create",
+    "team_members",
+    "team_message",
+    "team_wait",
+    "team_stop",
+    "team_task_create",
+    "team_task_list",
+    "team_task_get",
+    "team_task_update",
+    "workpool",
+    "workflow",
+];
+
+/// mhc's computer-use tools (maho-browser), always excluded: GOAT has no computer use for mhc.
+const COMPUTER_TOOLS: &[&str] = &["computer", "computer_actions"];
+
+/// `goat_describe` only reads GOAT's catalog, so it runs without a prompt in every mode (as
+/// `GOAT_MCP_READ_ONLY_ALLOWED_TOOLS` does for Claude). mhc names MCP tools `mcp_<server>_<tool>`.
+const DESCRIBE_ALLOW_RULE: &str = "mcp_goat_goat_describe=allow";
+
+/// Plan mode never edits or runs commands; mhc's `edit` permission covers edit, write,
+/// apply_patch and multiedit.
+const PLAN_DENY_RULES: &str = "edit=deny,bash=deny,eval=deny,ast_grep_replace=deny";
+
+/// Refuse launch arguments (already normalized by [super::resolve_launch_args]) that set an
+/// option GOAT controls for mhc.
+pub(super) fn reject_reserved_launch_args(args: &[String]) -> Result<(), String> {
+    let mut index = 0;
+    while index < args.len() {
+        let arg = args[index].as_str();
+        let option = arg.split_once('=').map_or(arg, |(option, _)| option);
+        if RESERVED_LAUNCH_OPTIONS.contains(&option) {
+            return Err(format!(
+                "mhc launch argument '{option}' is controlled by GOAT and cannot be overridden."
+            ));
+        }
+        index += if LAUNCH_VALUE_OPTIONS.contains(&arg) {
+            2
+        } else {
+            1
+        };
+    }
+    Ok(())
+}
+
+/// Take every `--exclude-tools`/`-xt` out of `args` and return the rest with one merged,
+/// comma-separated list: the user's names, then the delegation tools when native subagents are
+/// off (`native_subagent_limit == Some(0)`), then the computer tools. mhc keeps only the last
+/// `--exclude-tools` it is given, so GOAT emits exactly one.
+pub(super) fn merge_exclude_tools(
+    args: Vec<String>,
+    native_subagent_limit: Option<u32>,
+) -> (Vec<String>, String) {
+    let mut rest = Vec::with_capacity(args.len());
+    let mut excluded: Vec<String> = Vec::new();
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        if arg == "--exclude-tools" || arg == "-xt" {
+            if let Some(names) = args.next() {
+                excluded.extend(
+                    names
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .map(str::to_owned),
+                );
+            }
+            continue;
+        }
+        let takes_value = LAUNCH_VALUE_OPTIONS.contains(&arg.as_str());
+        rest.push(arg);
+        if takes_value && let Some(value) = args.next() {
+            rest.push(value);
+        }
+    }
+    let delegation: &[&str] = if native_subagent_limit == Some(0) {
+        DELEGATION_TOOLS
+    } else {
+        &[]
+    };
+    for name in delegation.iter().chain(COMPUTER_TOOLS) {
+        if !excluded.iter().any(|existing| existing == name) {
+            excluded.push((*name).to_owned());
+        }
+    }
+    (rest, excluded.join(","))
+}
+
+/// `--permission-preset <preset> --permission <rules>` for a GOAT runtime mode. Plan mode is
+/// read-only with edits, shell and eval denied whatever the runtime mode. mhc keeps only the last
+/// `--permission` it is given, so the rules travel comma-separated in one flag.
+pub(super) fn permission_args(runtime_mode: &RuntimeMode, plan: bool) -> [String; 4] {
+    let preset = if plan {
+        "read-only"
+    } else {
+        match runtime_mode {
+            RuntimeMode::FullAccess => "full-access",
+            RuntimeMode::AutoAcceptEdits => "accept-edits",
+            // Everything except read/list/grep asks, as the Pi extension's approval policy did.
+            RuntimeMode::ApprovalRequired | RuntimeMode::Auto | RuntimeMode::Unknown(_) => {
+                "read-only"
+            }
+        }
+    };
+    let rules = if plan {
+        format!("{DESCRIBE_ALLOW_RULE},{PLAN_DENY_RULES}")
+    } else {
+        DESCRIBE_ALLOW_RULE.to_owned()
+    };
+    [
+        "--permission-preset".into(),
+        preset.into(),
+        "--permission".into(),
+        rules,
+    ]
+}
+
+/// The `--mcp-config` document, in the server schema of mhc's `mcp.json`: GOAT's server as `goat`
+/// (bearer token in a header, `goat_describe`/`goat_call` kept as direct tools even when the GOAT
+/// catalog is large enough for mhc to route MCP tools through search) and each external server
+/// under its provider name. A server named like GOAT's, an empty name, or a repeated name (ASCII
+/// case-insensitive) is skipped, as the Pi extension skips them.
+pub(super) fn mcp_config(goat: &McpEndpoint, external: &[ResolvedExternalMcpServer]) -> Value {
+    let mut servers = Map::new();
+    let mut seen = HashSet::from(["goat".to_owned()]);
+    for server in external
+        .iter()
+        .filter(|server| !server.is_reserved_goat_name())
+    {
+        let name = server.provider_name.trim();
+        if name.is_empty() || !seen.insert(name.to_ascii_lowercase()) {
+            continue;
+        }
+        let entry = match &server.transport {
+            ExternalMcpTransport::Stdio { command, args, env } => {
+                json!({"command": command, "args": args, "env": env})
+            }
+            ExternalMcpTransport::Http { url, headers } => json!({"url": url, "headers": headers}),
+        };
+        servers.insert(name.to_owned(), entry);
+    }
+    servers.insert(
+        "goat".into(),
+        json!({
+            "url": goat.url,
+            "headers": {"Authorization": format!("Bearer {}", goat.bearer_token)},
+            "directTools": ["goat_describe", "goat_call"],
+        }),
+    );
+    json!({"mcpServers": servers})
+}

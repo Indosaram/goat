@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const PI_GOAT_MCP_EXTENSION_FILENAME: &str = "pi-goat-mcp-extension.ts";
@@ -103,9 +104,12 @@ impl Drop for SubagentGate {
     }
 }
 
-/// Per-session private (`0600`) JSON file carrying host-resolved external MCP servers to Pi's
-/// injected extension (`GOAT_EXTERNAL_MCP_SERVERS_FILE`), keeping secrets out of argv and env.
-/// Removed automatically when the session drops.
+const MHC_MCP_CONFIG_PREFIX: &str = "mhc-mcp";
+
+/// Per-session private (`0600`) JSON file carrying MCP servers to the engine, keeping secrets out
+/// of argv and env: host-resolved external servers for Pi's injected extension
+/// (`GOAT_EXTERNAL_MCP_SERVERS_FILE`), or mhc's `--mcp-config` file. Removed automatically when
+/// the session drops.
 pub(crate) struct ExternalMcpConfigFile(PathBuf);
 
 impl ExternalMcpConfigFile {
@@ -137,13 +141,28 @@ impl ExternalMcpConfigFile {
         if payload.is_empty() {
             return Ok(None);
         }
+        Self::write(cache_dir, "external-mcp", &payload).map(Some)
+    }
+
+    /// mhc's `--mcp-config` file holding `config` (`mhc::mcp_config`). The first one this
+    /// process writes also removes `mhc-mcp-*` files whose host process is gone: a host that
+    /// crashed never dropped them, and each holds a bearer token.
+    pub(crate) fn create_mhc(cache_dir: &Path, config: &Value) -> io::Result<Self> {
+        static SWEPT: Once = Once::new();
+        SWEPT.call_once(|| remove_orphaned_mhc_configs(&cache_dir.join("gates")));
+        Self::write(cache_dir, MHC_MCP_CONFIG_PREFIX, config)
+    }
+
+    /// Create `<cache_dir>/gates/<prefix>-<pid>-<serial>.json` with mode `0600` from the start
+    /// (never widened then narrowed) and write `payload` to it.
+    fn write(cache_dir: &Path, prefix: &str, payload: &impl serde::Serialize) -> io::Result<Self> {
         let dir = cache_dir.join("gates");
         fs::create_dir_all(&dir)?;
-        let bytes = serde_json::to_vec(&payload)
+        let bytes = serde_json::to_vec(payload)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         loop {
             let serial = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
-            let path = dir.join(format!("external-mcp-{}-{serial}.json", std::process::id()));
+            let path = dir.join(format!("{prefix}-{}-{serial}.json", std::process::id()));
             let mut options = OpenOptions::new();
             options.write(true).create_new(true);
             #[cfg(unix)]
@@ -152,7 +171,7 @@ impl ExternalMcpConfigFile {
                 Ok(mut file) => {
                     let config = Self(path);
                     file.write_all(&bytes)?;
-                    return Ok(Some(config));
+                    return Ok(config);
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
                 Err(error) => return Err(error),
@@ -168,6 +187,27 @@ impl ExternalMcpConfigFile {
 impl Drop for ExternalMcpConfigFile {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Remove `mhc-mcp-<pid>-*` files in `dir` whose owning host process no longer exists. Files of
+/// this process and of any live host (another GOAT host can share the cache) stay.
+fn remove_orphaned_mhc_configs(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(owner) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix(MHC_MCP_CONFIG_PREFIX)?.strip_prefix('-'))
+            .and_then(|rest| rest.split('-').next()?.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        if owner != std::process::id() && !crate::process::process_exists(owner) {
+            let _ = fs::remove_file(entry.path());
+        }
     }
 }
 

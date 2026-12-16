@@ -676,6 +676,20 @@ pub fn group_exists(pgid: u32) -> bool {
     }
 }
 
+/// Whether the process `pid` still exists. Windows (Part 2) cannot tell and answers true, so a
+/// caller never removes what a live process may own.
+pub fn process_exists(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        pid != 0 && unix::process_alive(pid)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
 /// [ChildProcess::group_rss_bytes] for a process group id held elsewhere.
 pub fn group_rss_bytes_of(pgid: u32) -> io::Result<u64> {
     #[cfg(unix)]
@@ -738,6 +752,12 @@ mod unix {
     pub fn group_alive(pgid: u32) -> bool {
         // SAFETY: signal 0 only checks existence.
         let rc = unsafe { libc::kill(-(pgid as libc::pid_t), 0) };
+        rc == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+    }
+
+    pub fn process_alive(pid: u32) -> bool {
+        // SAFETY: signal 0 only checks existence.
+        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
         rc == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
 
