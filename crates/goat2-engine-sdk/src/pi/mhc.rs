@@ -1,7 +1,8 @@
 //! The mhc launch profile. mhc loads no TypeScript extension, so GOAT reaches it through mhc's own
 //! launch flags instead of `pi-goat-mcp-extension.ts`: GOAT's MCP server and the thread's external
-//! servers go in one private `--mcp-config` file (never argv or env, so the agent's shell cannot
-//! print the bearer token), the runtime and plan modes map to `--permission-preset` and
+//! servers go in one private `--mcp-config` file, which keeps the bearer token out of argv, env and
+//! `ps` output (the file is readable by the same user, so the agent's shell can still read it), the
+//! runtime and plan modes map to `--permission-preset` and
 //! `--permission`, and the subagent limit and the computer-use ban map to one `--exclude-tools`.
 
 use super::LAUNCH_VALUE_OPTIONS;
