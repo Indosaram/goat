@@ -101,6 +101,7 @@ fn fake_pi(profile: PiProfile, mode: &str) -> (PiFactory, PathBuf, ProviderTarge
         instance_id: ProviderInstanceId::new(match profile {
             PiProfile::Pi => "pi",
             PiProfile::Omo => "omo",
+            PiProfile::Mhc => "mhc",
         }),
         launch: Some(LaunchSpec {
             binary: None,

@@ -80,28 +80,32 @@ fn is_non_cacheable_approval(title: &str, message: &str) -> bool {
 pub enum PiProfile {
     Pi,
     Omo,
+    Mhc,
 }
 impl PiProfile {
     fn driver(self) -> EngineDriver {
         match self {
             Self::Pi => EngineDriver::Pi,
             Self::Omo => EngineDriver::Omo,
+            Self::Mhc => EngineDriver::Mhc,
         }
     }
     pub(super) fn name(self) -> &'static str {
         match self {
             Self::Pi => "Pi",
             Self::Omo => "OmO",
+            Self::Mhc => "mhc",
         }
     }
     pub(super) fn binary(self) -> &'static str {
         match self {
             Self::Pi => "pi",
             Self::Omo => "omo",
+            Self::Mhc => "mhc",
         }
     }
 }
-/// A factory for Pi or its OmO profile.
+/// A factory for Pi or its OmO and mhc profiles.
 pub struct PiFactory {
     profile: PiProfile,
     binary: PathBuf,
@@ -114,6 +118,7 @@ impl PiFactory {
         match driver {
             EngineDriver::Pi => Some(Self::new(PiProfile::Pi)),
             EngineDriver::Omo => Some(Self::new(PiProfile::Omo)),
+            EngineDriver::Mhc => Some(Self::new(PiProfile::Mhc)),
             _ => None,
         }
     }

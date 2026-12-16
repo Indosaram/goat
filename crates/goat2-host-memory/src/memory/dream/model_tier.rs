@@ -393,7 +393,7 @@ pub struct DreamModelResolution {
 /// implementation disables tools and MCP fail-closed inside an empty private directory:
 /// - `claudeAgent`: `--tools ""`, `--disable-slash-commands`, `--strict-mcp-config`, tool attempts
 ///   rejected hard
-/// - `pi` / `omo`: `disableTools: true`, `disableExtensions: true`, empty private temp dir
+/// - `pi` / `omo` / `mhc`: `disableTools: true`, `disableExtensions: true`, empty private temp dir
 /// - `grok` / `antigravity` / `fx`: ephemeral ACP in empty private temp dir, empty MCP list,
 ///   permissions cancelled, filesystem/terminal/extension tool requests refused `-32601`
 ///
@@ -402,7 +402,7 @@ pub struct DreamModelResolution {
 pub fn driver_supports_tool_disabled_text_generation(driver: &str) -> bool {
     matches!(
         driver,
-        "claudeAgent" | "pi" | "omo" | "grok" | "antigravity" | "fx"
+        "claudeAgent" | "pi" | "omo" | "mhc" | "grok" | "antigravity" | "fx"
     )
 }
 

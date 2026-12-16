@@ -57,6 +57,7 @@ const TEXT_GENERATION_FALLBACK_DRIVERS = [
   "muse",
   "pi",
   "omo",
+  "mhc",
   "opencode",
   "antigravity",
 ].map((driver) => ProviderDriverKind.make(driver));
@@ -233,7 +234,7 @@ export type MemoryGenerationOperation = "summary" | "conflict";
 
 const hasLegacyMemoryCapabilities = (provider: ServerProvider): boolean =>
   provider.memoryGeneration === undefined &&
-  (provider.driver === "pi" || provider.driver === "omo");
+  (provider.driver === "pi" || provider.driver === "omo" || provider.driver === "mhc");
 
 export function supportsMemoryGeneration(
   settings: Pick<ServerSettings, "providerInstances">,
