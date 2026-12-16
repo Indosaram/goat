@@ -353,6 +353,83 @@ fn mhc_goat_call_and_screen_permissions_are_never_session_cached() {
     }
 }
 
+/// The live path: pump recognizes the select, opens an approval and stores the request as a
+/// permission, so `answer_request` replies with mhc's option text and fills the session cache.
+#[tokio::test]
+async fn mhc_permission_select_through_pump_is_an_approval_answered_allow_once() {
+    let (session, mut outbound) = test_session();
+    session.shared.lock().await.translator = Translator::new(
+        ThreadId::from("test"),
+        "engine".into(),
+        "mhc",
+        "test".into(),
+    );
+    let (in_tx, in_rx) = mpsc::unbounded_channel();
+    let (event_tx, mut events) = mpsc::unbounded_channel();
+    let task = tokio::spawn(pump(
+        in_rx,
+        VecDeque::new(),
+        session.shared.clone(),
+        event_tx,
+        session.client.clone(),
+    ));
+    let title =
+        |file: &str| format!("Permission required: edit\n\nFile: {file}\n\nPatterns:\n  - {file}");
+    for (key, outcome, cached) in [
+        ("once", RequestOutcome::Accept, false),
+        ("session", RequestOutcome::AcceptForSession, true),
+    ] {
+        in_tx
+            .send(Inbound::Record(json!({
+                "type":"extension_ui_request","id":key,"method":"select","title":title(key),
+                "options":["Allow once","Allow always","Deny","Deny with feedback"]
+            })))
+            .unwrap();
+        pumped(&session, &in_tx).await;
+        let opened = std::iter::from_fn(|| events.try_recv().ok()).find_map(|event| match event {
+            EngineEvent::RequestOpened { key: k, kind, .. } if k == key => Some(kind),
+            _ => None,
+        });
+        assert_eq!(
+            opened,
+            Some(goat2_contracts::RequestKind::Approval),
+            "{key}"
+        );
+        session
+            .answer_request(
+                key,
+                RequestAnswer {
+                    outcome,
+                    text: None,
+                    answers: None,
+                },
+            )
+            .await
+            .unwrap();
+        let Inbound::Record(response) = outbound.recv().await.unwrap() else {
+            panic!("expected response for {key}")
+        };
+        assert_eq!(
+            response,
+            json!({"type":"extension_ui_response","id":key,"value":"Allow once"}),
+            "{key}"
+        );
+        assert_eq!(
+            session
+                .shared
+                .lock()
+                .await
+                .approvals
+                .contains(&(title(key), String::new())),
+            cached,
+            "{key}"
+        );
+    }
+    drop(in_tx);
+    task.await.unwrap();
+    session.shutdown().await;
+}
+
 #[tokio::test]
 async fn cached_mhc_permission_is_answered_allow_once_without_a_request() {
     let (session, mut outbound) = test_session();
