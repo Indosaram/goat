@@ -23,6 +23,8 @@
 //!   `%USERPROFILE%\.grok\bin\grok.exe`.
 //! - `omo`: `https://get.omo.dev/install.ps1` (omo.dev/docs/install): `$dir = Join-Path $HOME
 //!   '.local\bin'`, `$exe = Join-Path $dir 'omo.exe'`; PowerShell's `$HOME` is `%USERPROFILE%`.
+//! - `mhc`: `https://raw.githubusercontent.com/Indosaram/mhc/main/install.ps1`: `$installDir` =
+//!   `%LOCALAPPDATA%\mhc` unless `MHC_INSTALL_DIR` is set, with the stable launcher `mhc.exe` in it.
 //!
 //! Pure logic over injected lookups, so the tests run on every OS.
 
@@ -60,6 +62,7 @@ const INSTALLED_CLIS: &[(&str, &str, &[&str])] = &[
     ),
     ("grok", "USERPROFILE", &[".grok", "bin", "grok.exe"]),
     ("omo", "USERPROFILE", &[".local", "bin", "omo.exe"]),
+    ("mhc", "LOCALAPPDATA", &["mhc", "mhc.exe"]),
 ];
 
 /// The first official install of the bare name `command` (any case) for which `is_cli` holds.
@@ -247,6 +250,7 @@ mod tests {
             ("devin", machine.local().join("devin/cli/bin/devin.exe")),
             ("grok", machine.profile().join(".grok/bin/grok.exe")),
             ("omo", machine.profile().join(".local/bin/omo.exe")),
+            ("mhc", machine.local().join("mhc/mhc.exe")),
         ];
         for (name, exe) in &installs {
             assert_eq!(machine.find(name), None, "{name} before its install");
