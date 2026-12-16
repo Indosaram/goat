@@ -393,16 +393,18 @@ pub struct DreamModelResolution {
 /// implementation disables tools and MCP fail-closed inside an empty private directory:
 /// - `claudeAgent`: `--tools ""`, `--disable-slash-commands`, `--strict-mcp-config`, tool attempts
 ///   rejected hard
-/// - `pi` / `omo` / `mhc`: `disableTools: true`, `disableExtensions: true`, empty private temp dir
+/// - `pi` / `omo`: `disableTools: true`, `disableExtensions: true`, empty private temp dir
 /// - `grok` / `antigravity` / `fx`: ephemeral ACP in empty private temp dir, empty MCP list,
 ///   permissions cancelled, filesystem/terminal/extension tool requests refused `-32601`
 ///
 /// Drivers that run with built-in read tools enabled or fail-open MCP discovery (including
-/// `codex` and any unlisted custom driver) remain strictly fail-closed (`false`).
+/// `codex` and any unlisted custom driver) remain strictly fail-closed (`false`). `mhc` is one: its
+/// one-shot (`--no-tools --no-extensions --offline`) gives the model no tools, but its builtin MCP
+/// extension still starts the user's `~/.omo/agent/mcp.json` servers.
 pub fn driver_supports_tool_disabled_text_generation(driver: &str) -> bool {
     matches!(
         driver,
-        "claudeAgent" | "pi" | "omo" | "mhc" | "grok" | "antigravity" | "fx"
+        "claudeAgent" | "pi" | "omo" | "grok" | "antigravity" | "fx"
     )
 }
 

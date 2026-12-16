@@ -234,7 +234,7 @@ export type MemoryGenerationOperation = "summary" | "conflict";
 
 const hasLegacyMemoryCapabilities = (provider: ServerProvider): boolean =>
   provider.memoryGeneration === undefined &&
-  (provider.driver === "pi" || provider.driver === "omo" || provider.driver === "mhc");
+  (provider.driver === "pi" || provider.driver === "omo");
 
 export function supportsMemoryGeneration(
   settings: Pick<ServerSettings, "providerInstances">,
