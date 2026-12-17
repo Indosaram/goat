@@ -1,6 +1,7 @@
 // S5c-C2 (PRD v3 §2.4 B1-B3) on the phone: reads and sends the S5c-C1b bot model policy through the session's goat2.*
 // methods (client-runtime goat2/botModelPolicyMethods.ts), the way goat2.phoneCapabilities is read. A session without
 // them (a GOAT 1 server, or a GOAT 2 host before this build) reads as "no policy" and shows nothing.
+import { BOT_CHAT_UNAVAILABLE, pinReplyOverrideOwner } from "@goat2/client-runtime/goatBot";
 import { EnvironmentSupervisor } from "@goat2/client-runtime/connection";
 import {
   GOAT2_BOT_MODEL_POLICY_METHODS,
@@ -94,7 +95,9 @@ export function useMobileBotModelPolicy(environmentId: EnvironmentId | null, thr
   }, [call, environmentId, threadId, key]);
   const replyOverride = async (input: Goat2ReplyOverrideInput) => {
     if (environmentId === null) return UNREACHABLE;
-    const botChat = mobileThreadBotChat(registry, environmentId, input.threadId, captureThreadPoolOwner(environmentId));
+    const owner = pinReplyOverrideOwner(environmentId, input.clientRequestId, () => captureThreadPoolOwner(environmentId));
+    const botChat = mobileThreadBotChat(registry, environmentId, input.threadId, owner);
+    if (botChat === null) return { ok: false, message: BOT_CHAT_UNAVAILABLE, unavailable: null } as const;
     const r = await call({ environmentId, input: {
       method: GOAT2_BOT_MODEL_POLICY_METHODS.replyOverride, payload: { ...input, botChat },
     } });

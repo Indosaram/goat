@@ -73,6 +73,7 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   dispatchMode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
   compactBeforeSend: Schema.optional(Schema.Boolean),
   botSession: Schema.optional(Schema.Boolean),
+  classificationUnknown: Schema.optional(Schema.Boolean),
   poolOwnerAtEnqueue: Schema.optional(Schema.NullOr(Schema.Struct({
     clusterId: Schema.String, nodeId: Schema.String, generation: Schema.String, rosterRevision: Schema.String,
   }))),
@@ -113,6 +114,8 @@ export interface QueuedThreadMessage {
   readonly dispatchMode?: ComposerDispatchMode;
   readonly compactBeforeSend?: boolean;
   readonly botSession?: boolean;
+  /** No card at submission. If it never arrives, recover the text like a missing bot chat. */
+  readonly classificationUnknown?: boolean;
   /** Only bot cards use this snapshot. null means the Hub was unavailable at submission. */
   readonly poolOwnerAtEnqueue?: ExpectedPoolOwner | null | undefined;
   readonly creation?: QueuedThreadCreation;

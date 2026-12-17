@@ -259,7 +259,10 @@ export function mobileThreadBotChat(
 // Direct turns (voice, resume, cloud retry) share this path with the durable outbox.
 // A worker may carry botId too. Only the bot card marks a conversation.
 type MobileTurn = Parameters<typeof baseThreadEnvironment.startTurn.run>[1] & {
-  readonly queuedBotChat?: { readonly owner: ExpectedPoolOwner | null | undefined };
+  readonly queuedBotChat?: {
+    readonly owner: ExpectedPoolOwner | null | undefined;
+    readonly botSession: boolean;
+  };
 };
 const startTurn = {
   label: baseThreadEnvironment.startTurn.label,
@@ -268,9 +271,9 @@ const startTurn = {
     const ref = { environmentId, threadId: input.threadId };
     if (
       input.bootstrap ||
-      (!queuedBotChat && !registry.get(environmentThreadShells.threadShellAtom(ref))?.source.botSession)
+      (!queuedBotChat?.botSession && !registry.get(environmentThreadShells.threadShellAtom(ref))?.source.botSession)
     ) {
-      return baseThreadEnvironment.startTurn.run(registry, target);
+      return baseThreadEnvironment.startTurn.run(registry, { environmentId, input });
     }
     const owner = queuedBotChat ? queuedBotChat.owner : captureThreadPoolOwner(environmentId);
     const botChat = mobileThreadBotChat(registry, environmentId, input.threadId, owner);

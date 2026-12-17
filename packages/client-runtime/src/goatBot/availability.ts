@@ -1,5 +1,6 @@
 import {
   compareGoatBotHomeClaims,
+  type ChannelListBotsInput,
   type EnvironmentId,
   type ExecutionEnvironmentCapabilities,
   type ThreadId,
@@ -15,6 +16,23 @@ import {
 
 export const BOT_CHAT_UNAVAILABLE =
   "The Hub or its bot list changed or is unavailable. Reopen the chat before sending.";
+
+type OverrideOwnerReading = ChannelListBotsInput["expectedPoolOwner"] | null;
+
+// Refused replies keep their request ID across reconnects and dock remounts.
+// Keep only the first reading, never the held text, a session or a route callback.
+const overrideOwners = new Map<string, OverrideOwnerReading>();
+
+export function pinReplyOverrideOwner(
+  environmentId: string,
+  clientRequestId: string,
+  read: () => OverrideOwnerReading,
+): OverrideOwnerReading {
+  const key = JSON.stringify([environmentId, clientRequestId]);
+  // undefined (standalone) and null (unavailable) are both captured readings.
+  if (!overrideOwners.has(key)) overrideOwners.set(key, read());
+  return overrideOwners.get(key);
+}
 
 /** One machine as GOAT Bot sees it. */
 export interface GoatBotEnvironmentInput {

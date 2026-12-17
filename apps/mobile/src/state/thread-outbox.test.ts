@@ -113,6 +113,14 @@ function queuedMessage(input: {
 }
 
 describe("thread outbox", () => {
+  it("retains unknown classification without an owner across a restart", () => {
+    const message = {
+      ...queuedMessage({ messageId: "hydrating", createdAt: "2026-09-06T12:00:00.000Z" }),
+      classificationUnknown: true,
+    };
+    expect(decodeQueuedThreadMessage(JSON.parse(JSON.stringify(encodeQueuedThreadMessage(message))))).toEqual(message);
+  });
+
   it("preserves the captured Hub owner and an unavailable Hub through storage", () => {
     for (const poolOwnerAtEnqueue of [
       { clusterId: "pool", nodeId: "hub", generation: "7", rosterRevision: "11" },

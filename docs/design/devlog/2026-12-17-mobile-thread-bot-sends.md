@@ -46,3 +46,66 @@ The local change passed the following checks.
 
 NOT RUN: Release Hermes simulator and paired live-host UI verification. The lead owns this proof.
 NOT RUN: Remote CI. Delivery is one local commit only.
+
+## 2026-12-17 review follow-up
+
+The lead reported three P1 findings and one P2 against `129114cd02c7debf37c83d03662a8e98462e0739`.
+The local baseline was `goat/75e0528c` at `e0b1474c507250c43d0525f517ae71bb1c4a608a`.
+GOAT 1 at `bd37d35b333b06b79ef3de8c69716730300e1510` passes the message straight through
+`apps/mobile/src/state/use-thread-composer-state.ts:747` and
+`apps/mobile/src/state/thread-outbox.ts:18`. It has no Hub owner to preserve.
+
+### Plan and decisions
+
+- Capture the applied reading at every composer tap before the first await. An explicit
+  `undefined` prevents the enqueue helper from acquiring a new owner. Hydration calls the
+  helper synchronously. MCP captures its own destination and reading before confirmation
+  and refuses if the conversation changes. Both paths lack an authoritative card.
+- Persist `classificationUnknown` through the existing optional outbox schema. Recover such
+  a message once through draft restoration when the live shell settles without its card.
+  Preserve ordinary removal for known non-bot messages. Carry the reading through uploads
+  and compaction to the final card check in `apps/mobile/src/state/threads.ts`.
+- Share the first override reading between the mobile hook and client runtime by environment
+  and request ID. `packages/client-runtime/src/goatBot/availability.ts` retains this
+  small entry for the app process lifetime. It survives replacement wires and dock remounts.
+  No held text or connection is stored. Revalidate the current roster on each send.
+- Keep a secondary-scoped remote conversation on its authorized connection when a paired
+  Hub agrees. Recheck both readings after the roster read, including the secondary grant.
+
+### Observed checks
+
+With tests added before the corresponding production edits on the local baseline:
+
+- `pnpm --filter @goat/mobile test --maxWorkers=4 use-thread-composer-state.redirect.test.ts threadOutboxDelivery.permissions.test.ts thread-outbox.test.ts proactiveClient.test.ts`
+  failed 5 and passed 106. Both detail-only sends omitted the tap reading (generation 1 and
+  no reading), storage lost the unknown flag, the missing card lost text, and an agreeing
+  direct connection blocked the remote chat. The first fix passed all 111.
+- `pnpm --filter @goat2/client-runtime test --maxWorkers=2 goat2/botModelPolicyMethods.test.ts`
+  failed 1 and passed 10. A replacement wire sent generation 2 under the first request
+  ID. The fix passed all 11, including a retry under generation 1 after rejecting 2.
+- An additional test during implementation found that a card appearing during uploads
+  could lose the reading at dispatch. `pnpm --filter @goat/mobile test --maxWorkers=4 threadOutboxDelivery.permissions.test.ts`
+  failed 1 and passed 49. After carrying the reading to startTurn, the same command
+  with `thread-outbox-flush.test.ts` added passed 55.
+
+On the final local code, both suite commands in **Observed verification** above were rerun
+with the new cases included. Mobile passed 440 tests across 23 files and client-runtime
+passed 334 across 11 files. Neither suite skipped tests.
+
+The first `pnpm check:ratchets` run rejected a separate helper file at 354/353
+client-runtime production files. Moving the helper to the existing availability module
+restored 353/353 without changing a limit. An intermediate `pnpm -r typecheck` then reported
+five TS7006 errors from the web project at `packages/client-runtime/src/rpc/session.ts:309,331`.
+The helper now refers directly to the owner type in `ChannelListBotsInput` from contracts,
+avoiding a dependency on the operations module. No web or RPC edits.
+
+`pnpm lint:oxlint` and `python3 scripts/check-frontend-layers.py` passed with zero new
+layer violations. `node scripts/check-discipline.ts HEAD "$(git write-tree)"` reported zero
+findings on the staged changes. `git diff --check` and `git diff --cached --check` passed.
+
+The final `pnpm -r typecheck` passed all 21 projects. The final `pnpm check:ratchets`
+passed across 12,323 source files with zero frontend layer violations and 353/353
+client-runtime production files.
+
+NOT RUN: Release Hermes simulator or paired live-host UI verification, excluded by the lead.
+NOT RUN: Remote CI, push and PR, excluded from this local-only follow-up.

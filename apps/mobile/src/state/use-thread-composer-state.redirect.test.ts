@@ -12,6 +12,7 @@ import * as Cause from "effect/Cause";
 import { beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 const state = vi.hoisted(() => ({
+  hasThreadShell: true,
   grantedEnvironments: new Set<string>(),
   connectionState: "connected",
   refused: false,
@@ -102,6 +103,7 @@ vi.mock("./session", () => ({
 }));
 vi.mock("./use-thread-selection", () => ({
   useThreadSelection: () => ({
+    hasThreadShell: state.hasThreadShell,
     selectedThread: state.thread,
     selectedThreadCreation: null,
     selectedEnvironmentRuntime: {
@@ -227,7 +229,7 @@ beforeEach(() => {
   state.grantedEnvironments.add("secondary");
 });
 
-it("pins a Hub chat before async composer work and keeps the draft when the Hub is unavailable", async () => {
+function composerPool() {
   const session = mobilePoolObserver("secondary");
   session.hello("secondary");
   const owner = { clusterId: "cluster", nodeId: "secondary", generation: "1", rosterRevision: "2" };
@@ -239,6 +241,35 @@ it("pins a Hub chat before async composer work and keeps the draft when the Hub 
     disk: { level: "ok", since, availableBytes: 100, totalBytes: 200 },
     admission: { running: 0, waiting: 0, waitingThreadIds: [], maxRuns: null },
   };
+  return { session, status, owner };
+}
+
+it.each(["1", undefined])("pins the detail-only composer reading %s before async work", async generation => {
+  const { session, status, owner } = composerPool();
+  const { poolOwner, ...standalone } = status;
+  session.status(generation ? status : standalone);
+  session.apply();
+  state.hasThreadShell = false;
+  try {
+    state.sideChat.mockImplementationOnce(async () => {
+      session.status({ ...status, poolOwner: { ...poolOwner, generation: "2" } });
+      return false;
+    });
+    await useThreadComposerState().onSendMessage();
+    expect(state.enqueue).toHaveBeenCalledWith(expect.objectContaining({
+      poolOwnerAtEnqueue: generation ? owner : undefined,
+      classificationUnknown: true,
+    }));
+    expect(state.enqueue).not.toHaveBeenCalledWith(expect.objectContaining({ botSession: true }));
+  } finally {
+    state.hasThreadShell = true;
+    session.close();
+  }
+});
+
+it("pins a Hub chat before async composer work and keeps the draft when the Hub is unavailable", async () => {
+  const { session, status, owner } = composerPool();
+  const { poolOwner } = status;
   session.status(status);
   session.apply();
   state.thread.source.botSession = true;

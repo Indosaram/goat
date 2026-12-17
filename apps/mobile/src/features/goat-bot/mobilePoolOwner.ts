@@ -149,11 +149,17 @@ export function threadBotChat(
   if (captured === undefined && routeStillLive(undefined, environmentId)) return undefined;
   const source = entries.find(entry => entry.environmentId === environmentId);
   const route = mobilePoolRoute(entries, source ?? null);
-  if (!captured || !route || route.environmentId !== environmentId || !sameOwner(captured, route.owner)) return null;
+  if (!captured || !route || !sameOwner(captured, route.owner)) return null;
+  // Bot Home prefers a paired Hub. An open remote thread stays on its authorized
+  // secondary, with both the direct pairing and the secondary checked again at dispatch.
+  const scoped = route.environmentId === environmentId ? route : { ...route, environmentId };
+  if (!routeStillLive(scoped, environmentId)) return null;
   return {
     expectedPoolOwner: captured,
-    accepts: bots => routeStillLive(route, environmentId) && poolProfiles(route, bots).some(bot =>
-      bot.sessionThreadId === threadId || bot.chatTabs?.some(tab => tab.threadId === threadId)),
+    accepts: bots => routeStillLive(route, route.environmentId) &&
+      (scoped === route || routeStillLive(scoped, environmentId)) &&
+      poolProfiles(scoped, bots).some(bot =>
+        bot.sessionThreadId === threadId || bot.chatTabs?.some(tab => tab.threadId === threadId)),
   };
 }
 

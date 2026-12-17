@@ -12,6 +12,7 @@ import {
   sendGoat2ReplyOverride,
   writeGoat2BotBackups,
 } from "./botModelPolicyMethods.ts";
+import { BOT_CHAT_UNAVAILABLE, pinReplyOverrideOwner } from "../goatBot/availability.ts";
 import { makeHostDouble } from "./testing/hostDouble.ts";
 import { makeGoat2Wire } from "./wire.ts";
 
@@ -78,6 +79,45 @@ describe("goat2 bot model policy methods (S5c-C2)", () => {
       { type: "send_input", threadId: "home", machine: { nodeId: "hub" }, expectedPoolOwner },
       { type: "resolve_request", threadId: "home", machine: { nodeId: "hub" }, outcome: "dropped" },
     ]);
+  });
+
+  it("keeps an empty first reading and scopes the same request ID to its environment", () => {
+    const owner = { clusterId: "cluster", nodeId: "hub", generation: "1", rosterRevision: "3" };
+    const request = "ov-environment";
+    expect(pinReplyOverrideOwner("one", request, () => undefined)).toBeUndefined();
+    expect(pinReplyOverrideOwner("two", request, () => owner)).toEqual(owner);
+    expect(pinReplyOverrideOwner("one", request, () => owner)).toBeUndefined();
+    expect(pinReplyOverrideOwner("two", request, () => null)).toEqual(owner);
+  });
+
+  it("pins a refused override across replacement wires and permits only the original owner", async () => {
+    const input = { threadId: "goat2-remote:hub:home", text: "again", selection: SEL, threadProvider: "codex",
+      clientRequestId: "ov-reconnect", requestId: "hold" };
+    const attempt = async (generation: string) => {
+      const h = host(true, frame => frame.type === "list_bots"
+        ? { type: "command_result", ok: true, value: { bots: [{
+            botId: "mapped", role: "main", name: "Hub", purpose: "", sessionThreadId: "home",
+            face: { shape: "circle", color: "gray", goat: true }, defaultModelSelection: SEL,
+          }] } }
+        : { type: "command_result", ok: false, error: {
+            code: "unavailable", reason: "not_available", message: "held", retryable: false,
+          } });
+      const result = await run(Effect.gen(function* () {
+        const wire = yield* makeGoat2Wire(h.socket);
+        yield* wire.hello;
+        return yield* sendGoat2ReplyOverride(wire, { ...input, botChat: {
+          expectedPoolOwner: { clusterId: "cluster", nodeId: "hub", generation, rosterRevision: "3" },
+          accepts: bots => bots.some(bot => bot.sessionThreadId === input.threadId),
+        } });
+      }));
+      return { result, frames: h.sent.filter(f => f.type === "send_input" || f.type === "resolve_request") };
+    };
+    const first = await attempt("1");
+    expect(first.frames).toMatchObject([{ type: "send_input", clientRequestId: input.clientRequestId }]);
+    expect(await attempt("2")).toEqual({
+      result: { ok: false, message: BOT_CHAT_UNAVAILABLE, unavailable: null }, frames: [],
+    });
+    expect((await attempt("1")).frames).toMatchObject([{ type: "send_input", clientRequestId: input.clientRequestId }]);
   });
 
   it("keeps a held reply when the Hub route is unavailable", async () => {

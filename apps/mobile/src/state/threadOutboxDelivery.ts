@@ -361,15 +361,18 @@ export function createThreadOutboxDelivery(): {
       settings,
       currentConfig.providers,
     );
-    const chat = queuedMessage.botSession || thread.source?.botSession
-      ? { queuedBotChat: { owner: queuedMessage.poolOwnerAtEnqueue } }
-      : {};
+    // Even a worker-looking shell can be replaced during upload or compaction.
+    // startTurn checks the live card, but must use the original reading if it is a chat.
+    const queuedBotChat = {
+      owner: queuedMessage.poolOwnerAtEnqueue,
+      botSession: queuedMessage.botSession === true || thread.source?.botSession === true,
+    };
     if (queuedMessage.compactBeforeSend === true) {
       if (!hasAccess()) return true;
       markSending(queuedMessage);
       const compactionResult = await runDeliveryCommand(threadEnvironment.startTurn, {
         environmentId: queuedMessage.environmentId,
-        ...chat,
+        queuedBotChat,
         input: {
           commandId: settingsCommandId(queuedMessage, "compact"),
           creationSource: "mobile",
@@ -411,7 +414,7 @@ export function createThreadOutboxDelivery(): {
     markSending(queuedMessage);
     const deliveryResult = await runDeliveryCommand(threadEnvironment.startTurn, {
       environmentId: queuedMessage.environmentId,
-      ...chat,
+      queuedBotChat,
       input: {
         commandId: queuedMessage.commandId,
         creationSource: "mobile",
@@ -974,7 +977,7 @@ export function createThreadOutboxDelivery(): {
             return true;
           }
         }
-        if (deliveryAction === "remove" && nextQueuedMessage.botSession) {
+        if (deliveryAction === "remove" && (nextQueuedMessage.botSession || nextQueuedMessage.classificationUnknown)) {
           return restoreQueuedMessage(nextQueuedMessage, BOT_CHAT_UNAVAILABLE);
         }
         return deliveryAction === "remove"

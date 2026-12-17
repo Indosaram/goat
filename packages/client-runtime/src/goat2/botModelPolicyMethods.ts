@@ -17,8 +17,8 @@ import {
   type PolicyThreadFacts,
 } from "@goat2/contracts-rs";
 import * as Effect from "effect/Effect";
-import { BOT_CHAT_UNAVAILABLE } from "../goatBot/availability.ts";
-import type { BotChatFence, BotChatTarget } from "../operations/commands.ts";
+import { BOT_CHAT_UNAVAILABLE, pinReplyOverrideOwner } from "../goatBot/availability.ts";
+import type { BotChatTarget } from "../operations/commands.ts";
 import { applyGoat2BotChanged, getGoat2CachedBots, sameOwner, verifiedBotChatOwner } from "./botMethods.ts";
 import { wireThread } from "./remoteThreadIdentity.ts";
 import type { CommandBody } from "./frames.ts";
@@ -102,12 +102,8 @@ const NOT_SUPPORTED: Goat2PolicyCommandResult = {
   unavailable: null,
 };
 
-interface OverrideAttempt {
-  readonly selection: ModelSelection;
-  readonly owner: BotChatFence["expectedPoolOwner"] | undefined;
-}
-const attemptRegistries = new WeakMap<object, Map<string, OverrideAttempt>>();
-function attemptsFor(wire: Goat2Wire): Map<string, OverrideAttempt> {
+const attemptRegistries = new WeakMap<object, Map<string, ModelSelection>>();
+function attemptsFor(wire: Goat2Wire): Map<string, ModelSelection> {
   let attempts = attemptRegistries.get(wire);
   if (!attempts) {
     attempts = new Map();
@@ -118,7 +114,7 @@ function attemptsFor(wire: Goat2Wire): Map<string, OverrideAttempt> {
 
 /** The model the first one-reply attempt under this key used, while this session lives; null before any attempt. */
 export function goat2ReplyOverrideAttempt(wire: Goat2Wire, clientRequestId: string): ModelSelection | null {
-  return attemptRegistries.get(wire)?.get(clientRequestId)?.selection ?? null;
+  return attemptRegistries.get(wire)?.get(clientRequestId) ?? null;
 }
 
 const UNKNOWN: Goat2PolicyCommandResult = {
@@ -147,18 +143,22 @@ export function sendGoat2ReplyOverride(wire: Goat2Wire, input: Goat2ReplyOverrid
     if (!(yield* goat2BotModelPolicySupported(wire))) return NOT_SUPPORTED;
     const override = replyModelOverride(input.selection, input.threadProvider);
     if (!override) return NOT_SUPPORTED;
-    // One attempt per refused reply: a retry must repeat the first attempt's model (the host deduplicates the same key
-    // and refuses another payload under it as idempotency_conflict), so the held text is never queued twice.
-    const attempts = attemptsFor(wire);
+    // A replacement wire must honor the same hold, even if the previous acknowledgement was lost.
+    const hello = yield* wire.hello.pipe(Effect.catch(() => Effect.succeed(null)));
+    if (!hello) return UNKNOWN;
+    const pinned = pinReplyOverrideOwner(hello.environmentId, input.clientRequestId, () =>
+      input.botChat === null ? null : input.botChat?.expectedPoolOwner);
     const owner = yield* verifiedBotChatOwner(wire, input.botChat);
-    const first = attempts.get(input.clientRequestId);
-    if (first && !sameSelection(first.selection, input.selection)) {
-      return { ok: false, message: "This reply was already sent on " + first.selection.model + ". Try again with that model.", unavailable: null };
-    }
-    if (owner === null || (first && !sameOwner(first.owner, owner))) {
+    if (pinned === null || owner === null || !sameOwner(pinned, owner)) {
       return { ok: false, message: BOT_CHAT_UNAVAILABLE, unavailable: null };
     }
-    attempts.set(input.clientRequestId, { selection: input.selection, owner });
+    // A different model under the same key would be an idempotency conflict on the host.
+    const attempts = attemptsFor(wire);
+    const first = attempts.get(input.clientRequestId);
+    if (first && !sameSelection(first, input.selection)) {
+      return { ok: false, message: "This reply was already sent on " + first.model + ". Try again with that model.", unavailable: null };
+    }
+    attempts.set(input.clientRequestId, input.selection);
     const target = owner ? wireThread(input.threadId, wire) : { threadId: input.threadId };
     const sent = yield* run(
       wire,

@@ -691,8 +691,10 @@ export function useThreadComposerState() {
     if (text.length === 0 && attachments.length === 0) {
       return null;
     }
-    const poolOwnerAtEnqueue = thread.source?.botSession ? captureThreadPoolOwner(thread.environmentId) : undefined;
-    if (poolOwnerAtEnqueue === null) {
+    // A detail-only view can gain its bot card while side chat or approvals are pending.
+    const poolOwnerAtEnqueue = captureThreadPoolOwner(thread.environmentId);
+    const botSession = thread.source?.botSession === true;
+    if (botSession && poolOwnerAtEnqueue === null) {
       setThreadComposerError(threadKey, BOT_CHAT_UNAVAILABLE);
       return null;
     }
@@ -845,8 +847,9 @@ export function useThreadComposerState() {
     onWillEnqueue?.();
     clearThreadComposerError(threadKey);
     const enqueuePromise = enqueueThreadOutboxMessage({
-      ...(hasThreadShell || thread.source?.botSession ? { poolOwnerAtEnqueue } : {}),
-      ...(poolOwnerAtEnqueue ? { botSession: true } : {}),
+      poolOwnerAtEnqueue,
+      ...(botSession ? { botSession } : {}),
+      ...(!hasThreadShell && !botSession ? { classificationUnknown: true } : {}),
       environmentId: selectedThreadShell.environmentId,
       threadId: selectedThreadShell.id,
       messageId,
