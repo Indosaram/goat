@@ -54,10 +54,18 @@ pub fn pen_direct_hint_cache_open(
                 Err(failed("another direct hint file is already open"))
             };
         }
+        let cache = PenDirectHintCache::open_file(path.clone().into(), channel, false);
+        *owner = Some((path, cache.clone()));
+        Ok(cache)
+    })?
+}
+
+impl PenDirectHintCache {
+    fn open_file(path: std::path::PathBuf, channel: PenChannel, allow_loopback: bool) -> Arc<Self> {
         let store = DirectHintStore::open(DirectHintStoreConfig {
-            path: Some(path.clone().into()),
+            path: Some(path),
             channel: channel.into(),
-            allow_loopback: false,
+            allow_loopback,
             now_ms: Arc::new(|| {
                 SystemTime::now()
                     .duration_since(UNIX_EPOCH)
@@ -65,13 +73,16 @@ pub fn pen_direct_hint_cache_open(
                     .as_millis() as i64
             }),
         });
-        let cache = Arc::new(PenDirectHintCache { store });
-        *owner = Some((path, cache.clone()));
-        Ok(cache)
-    })?
-}
+        Arc::new(Self { store })
+    }
 
-impl PenDirectHintCache {
+    /// Host integration tests only. Never expose a second writer or loopback through UniFFI.
+    #[doc(hidden)]
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    pub fn open_loopback_for_test(path: std::path::PathBuf) -> Arc<Self> {
+        Self::open_file(path, PenChannel::Release, true)
+    }
+
     pub(super) fn admit(&self, node: &str) -> (&Self, String) {
         (self, self.store.dial_token(node))
     }
@@ -142,7 +153,10 @@ impl PenDirectHintCache {
         });
     }
     pub fn forget(&self, node_id: String) -> Result<(), PenHintStoreError> {
-        guarded(|| self.store.forget(&node_id))?
+        self.forget_nodes(vec![node_id])
+    }
+    pub fn forget_nodes(&self, node_ids: Vec<String>) -> Result<(), PenHintStoreError> {
+        guarded(|| self.store.forget_nodes(&node_ids))?
             .map_err(|_| failed("could not persist direct hint forget"))
     }
     pub fn forget_stored_before(
@@ -150,12 +164,19 @@ impl PenDirectHintCache {
         node_id: String,
         at_ms: i64,
     ) -> Result<(), PenHintStoreError> {
+        self.forget_nodes_stored_before(vec![node_id], at_ms)
+    }
+    pub fn forget_nodes_stored_before(
+        &self,
+        node_ids: Vec<String>,
+        at_ms: i64,
+    ) -> Result<(), PenHintStoreError> {
         guarded(|| {
             if at_ms < 0 {
                 return Err(failed("negative cutoff"));
             }
             self.store
-                .forget_stored_before(&node_id, at_ms)
+                .forget_nodes_stored_before(&node_ids, at_ms)
                 .map_err(|_| failed("could not persist direct hint cutoff"))
         })?
     }

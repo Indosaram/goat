@@ -27,8 +27,6 @@ func SetDirectAddrOwner(o DirectAddrOwner) {
 	defer direct.Unlock()
 	if !direct.resolved && o != nil {
 		direct.owner = o
-		// A legacy caller may already have installed a Go file.
-		direct.resolved = direct.path != ""
 	}
 }
 
@@ -38,8 +36,7 @@ func resolveLocked() {
 	}
 	direct.delegate = direct.owner.RustStore()
 	if direct.delegate == nil {
-		direct.path = direct.owner.CacheFilePath()
-		direct.cache = mobile.LoadDirectAddrCache(direct.path)
+		loadDirectAddrCacheLocked(direct.owner.CacheFilePath())
 	}
 	direct.resolved = true
 }

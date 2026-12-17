@@ -6,7 +6,7 @@ vi.mock("../persistence/namespaced-secure-store", () => ({ secureStore: {} }));
 import { createMemoryKvBackend } from "../persistence/hot-shell-store";
 import {
   PEN_TRANSPORT_STORAGE_KEY, markPenTransportRustActivated, markPenTransportRustHealthy,
-  penTransportLaunch, resetPenTransportSwitchForTests,
+  notifyPenTransportAppForegrounded, penTransportLaunch, resetPenTransportSwitchForTests,
 } from "./penTransportSwitch";
 import { claimPenDirectHintOwner, clearPenDirectAddrs, forgetPenDirectAddrsForEnvironment, forgetPenDirectAddrsForNodes } from "./penDirectAddrs";
 import { MACHINE_INDEX_KEY, MACHINE_KEY_PREFIX } from "./penMachines";
@@ -137,8 +137,8 @@ describe("direct hint owner", () => {
     return {
       claimDirectHints: vi.fn(() => true),
       directHintsReady: vi.fn(async () => true),
-      directHintsForget: vi.fn(async (_node: string) => {}),
-      directHintsForgetStoredBefore: vi.fn(async (_node: string, _ms: number) => {}),
+      directHintsForget: vi.fn(async (_nodes: readonly string[]) => {}),
+      directHintsForgetStoredBefore: vi.fn(async (_nodes: readonly string[], _ms: number) => {}),
       directHintsClear: vi.fn(async () => {}),
       directHintsNetworkChanged: vi.fn(async () => {}),
     };
@@ -151,6 +151,7 @@ describe("direct hint owner", () => {
     vi.clearAllMocks();
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     resetPenTransportSwitchForTests();
   });
@@ -231,10 +232,51 @@ describe("direct hint owner", () => {
     expect(native.claimDirectHints).toHaveBeenCalledTimes(2);
   });
 
+  it.each(["launch read", "arm read", "arm write"])("keeps Go ownership on a failed durable %s", (step) => {
+    const native = provider();
+    const fail = () => { throw new Error("storage unavailable"); };
+    if (step === "arm write") vi.spyOn(kv, "setStringSync").mockImplementationOnce(fail);
+    else vi.spyOn(kv, "getStringSync").mockImplementationOnce(fail);
+    if (step === "launch read") start();
+    expect(claimPenDirectHintOwner(() => native, true)).toBe("go");
+    expect(native.claimDirectHints).not.toHaveBeenCalled();
+    expect(claimPenDirectHintOwner(() => native, true)).toBe("go");
+    expect(read().hintInitPending).toBeFalsy();
+  });
+
+  it.each(["health", "foreground"])("retries a completed loader's failed clear on %s", async (retry) => {
+    const native = provider();
+    expect(claimPenDirectHintOwner(() => native, true)).toBe("rust");
+    if (retry === "health") expect(markPenTransportRustActivated()).toBe(true);
+    const write = vi.spyOn(kv, "setStringSync").mockImplementationOnce(() => { throw new Error("busy"); });
+    await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
+    expect(read().hintInitPending).toBe(true);
+    if (retry === "health") markPenTransportRustHealthy();
+    else notifyPenTransportAppForegrounded();
+    expect(read()).toMatchObject({ hintInitPending: false, pendingActivation: false });
+    expect(start().rolledBack).toBe(false);
+    expect(read().crashes).toBe(0);
+  });
+
   it("does not arm on background launches", () => {
     const native = provider();
     expect(claimPenDirectHintOwner(() => native, false)).toBe("rust");
     expect(read().hintInitPending).toBeUndefined();
+  });
+
+  it("sends one Rust operation per environment or sign-out, including nonzero cutoffs", async () => {
+    const native = provider();
+    expect(claimPenDirectHintOwner(() => native, true)).toBe("rust");
+    const go = vi.fn();
+    await forgetPenDirectAddrsForEnvironment("env-a", storageWith([
+      { nodeId: NODE_A, environmentId: "env-a" }, { nodeId: NODE_B, environmentId: "env-a" },
+      { nodeId: NODE_C, environmentId: "env-b" },
+    ]), go);
+    await forgetPenDirectAddrsForNodes([NODE_B, NODE_C], 1234, go);
+    expect(native.directHintsForget.mock.calls).toEqual([[[NODE_A, NODE_B]]]);
+    expect(native.directHintsForgetStoredBefore.mock.calls).toEqual([[[NODE_B, NODE_C], 1234]]);
+    expect(go).not.toHaveBeenCalled();
+    expect(rust.forgetDirectAddrs).not.toHaveBeenCalled();
   });
 
   it("uses only the Rust store even before a manager exists and propagates write errors", async () => {
@@ -246,8 +288,8 @@ describe("direct hint owner", () => {
     native.directHintsForgetStoredBefore.mockRejectedValueOnce(new Error("disk full"));
     await expect(forgetPenDirectAddrsForNodes([NODE_A, NODE_B], 0, go)).rejects.toThrow("disk full");
     await clearPenDirectAddrs(go);
-    expect(native.directHintsForget).toHaveBeenCalledWith(NODE_A);
-    expect(native.directHintsForgetStoredBefore.mock.calls).toEqual([[NODE_A, 0], [NODE_B, 0]]);
+    expect(native.directHintsForget.mock.calls).toEqual([[[NODE_A]]]);
+    expect(native.directHintsForgetStoredBefore.mock.calls).toEqual([[[NODE_A, NODE_B], 0]]);
     expect(native.directHintsClear).toHaveBeenCalledOnce();
     expect(go).not.toHaveBeenCalled();
     expect(rust.forgetDirectAddrs).not.toHaveBeenCalled();

@@ -148,17 +148,17 @@ public final class GoatPenRsModule: Module {
       try GoatPenRustHintProvider.claimed().cache.waitLoaded(timeoutMs: UInt32(clamping: timeoutMs))
     }.runOnQueue(GoatPenRustHintProvider.queue)
 
-    AsyncFunction("directHintsForget") { (nodeId: String) throws in
-      self.fenceDirectHints(nodeId)
-      try GoatPenRustHintProvider.claimed().forget(nodeId: nodeId)
+    AsyncFunction("directHintsForget") { (nodeIds: [String]) throws in
+      for nodeId in nodeIds { self.fenceDirectHints(nodeId) }
+      try GoatPenRustHintProvider.claimed().cache.forgetNodes(nodeIds: nodeIds)
     }.runOnQueue(GoatPenRustHintProvider.queue)
 
-    AsyncFunction("directHintsForgetStoredBefore") { (nodeId: String, atMs: Double) throws in
+    AsyncFunction("directHintsForgetStoredBefore") { (nodeIds: [String], atMs: Double) throws in
       guard atMs.isFinite, atMs >= 0, atMs < Double(Int64.max) else {
         throw NSError(domain: "GoatPenRs", code: 4, userInfo: [NSLocalizedDescriptionKey: "invalid direct hint cutoff"])
       }
-      self.fenceDirectHints(nodeId)
-      try GoatPenRustHintProvider.claimed().forgetStoredBefore(nodeId: nodeId, atMs: Int64(atMs))
+      for nodeId in nodeIds { self.fenceDirectHints(nodeId) }
+      try GoatPenRustHintProvider.claimed().cache.forgetNodesStoredBefore(nodeIds: nodeIds, atMs: Int64(atMs))
     }.runOnQueue(GoatPenRustHintProvider.queue)
 
     AsyncFunction("directHintsClear") { () throws in

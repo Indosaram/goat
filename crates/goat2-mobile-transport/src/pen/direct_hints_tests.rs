@@ -225,12 +225,29 @@ fn forget_during_load_preserves_untouched_nodes_and_new_answers() {
 
 #[test]
 fn a_forget_during_a_stalled_load_fences_at_once_and_persists_after_the_load() {
-    let path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/pen-hint-stalled-load.json");
+    stalled_load_cleanup(false);
+}
+
+#[test]
+fn batch_cutoff_fences_both_nodes_before_a_stalled_load_and_rejects_a_late_answer() {
+    stalled_load_cleanup(true);
+}
+
+fn stalled_load_cleanup(batch: bool) {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../target/pen-hint-stalled-load-{batch}.json"));
     let other = "bbbbbbbbbbbbbbbbbbbbbbbbbb";
-    let nodes = [N, other].map(
-        |node| serde_json::json!({"node":node,"key":KEY,"addrs":["ws://10.0.0.1:9"],"at":NOW}),
-    );
+    let second = "cccccccccccccccccccccccccc";
+    let mut forget = vec![N.to_owned()];
+    if batch {
+        forget.push(second.to_owned());
+    }
+    let nodes: Vec<_> = forget
+        .iter()
+        .map(String::as_str)
+        .chain([other])
+        .map(|node| serde_json::json!({"node":node,"key":KEY,"addrs":["ws://10.0.0.1:9"],"at":NOW}))
+        .collect();
     fs::write(&path, serde_json::json!({"v":1,"nodes":nodes}).to_string()).unwrap();
     let (entered, started) = mpsc::channel();
     let (release, gate) = mpsc::channel();
@@ -259,30 +276,55 @@ fn a_forget_during_a_stalled_load_fences_at_once_and_persists_after_the_load() {
     );
     // The loader is stalled past the barrier bound (and any caller's own bound, e.g. the JS sign-out queue).
     started.recv_timeout(Duration::from_secs(10)).unwrap();
-    let before = store.dial_token(N);
-    let err = store.forget(N).unwrap_err();
+    let tokens: Vec<_> = forget.iter().map(|node| store.dial_token(node)).collect();
+    let last = forget.last().unwrap();
+    let token = tokens.last().unwrap();
+    let reservation = store.observe_shared(token, last, KEY, PHONE, "relay", "", false);
+    assert!(!reservation.is_empty());
+    let err = if batch {
+        store.forget_nodes_stored_before(&forget, NOW)
+    } else {
+        store.forget(N)
+    }
+    .unwrap_err();
     assert_eq!(err.kind(), io::ErrorKind::TimedOut);
-    // The fence applied at once: a token taken before the forget is stale, and the node is out of memory.
-    assert!(store.0.lock().issued(store.0.inc, &before, N).is_none());
-    assert!(!store.0.lock().entries.contains_key(N));
+    store.complete_shared(
+        &reservation,
+        token,
+        last,
+        KEY,
+        PHONE,
+        true,
+        "10.0.0.2:9",
+        "",
+    );
+    for (node, old) in forget.iter().zip(&tokens) {
+        assert!(
+            store.0.lock().issued(store.0.inc, old, node).is_none(),
+            "{node} still current"
+        );
+        assert!(!store.0.lock().entries.contains_key(node));
+    }
     assert!(!store.wait_loaded(Duration::ZERO));
     release.send(()).unwrap();
     assert!(store.wait_loaded(Duration::from_secs(10)));
-    // The load fence kept the forgotten node out; the untouched one came back.
-    assert!(!store.0.lock().entries.contains_key(N));
     assert!(store.0.lock().entries.contains_key(other));
     // The pending removal reaches the file without another call.
     writes.recv_timeout(Duration::from_secs(10)).unwrap();
     let written = fs::read_to_string(&path).unwrap();
-    assert!(!written.contains(N), "{written}");
     assert!(written.contains(other), "{written}");
     let reopened = DirectHintStore::open(config(Some(path.clone())).0);
-    assert!(
-        reopened
-            .snapshot(&reopened.dial_token(N), N, KEY)
-            .0
-            .is_empty()
-    );
+    assert!(reopened.wait_loaded(Duration::from_secs(10)));
+    for node in &forget {
+        assert!(!store.0.lock().entries.contains_key(node));
+        assert!(!written.contains(node), "{written}");
+        assert!(
+            reopened
+                .snapshot(&reopened.dial_token(node), node, KEY)
+                .0
+                .is_empty()
+        );
+    }
     assert_eq!(
         reopened.snapshot(&reopened.dial_token(other), other, KEY).0,
         ["10.0.0.1:9"]

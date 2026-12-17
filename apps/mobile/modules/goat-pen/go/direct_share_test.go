@@ -59,7 +59,9 @@ func TestRustOwnerReceivesGoDialsWithoutOpeningGoFile(t *testing.T) {
 	if owner.calls != 0 {
 		t.Fatal("installation resolved early")
 	}
-	SetDirectAddrCacheFile(owner.path)
+	if hintStore() != s {
+		t.Fatal("first use did not resolve the Rust owner")
+	}
 	SetDirectAddrOwner(&testHintOwner{path: owner.path})
 	n, err := NodeWithDirectHints(node, key, "", "")
 	if err != nil || n.DirectAddrs() != "ws://10.0.0.1:9" {
@@ -115,9 +117,11 @@ func TestGoOwnerKeepsFileAcrossReinstallation(t *testing.T) {
 	if _, err := NodeWithDirectHints(node, key, "", ""); err != nil {
 		t.Fatal(err)
 	}
-	late := &testHintOwner{store: mobile.NewDirectAddrCache("")}
+	late := &testHintOwner{store: mobile.NewDirectAddrCache(""), path: "ignored"}
 	SetDirectAddrOwner(late)
-	SetDirectAddrCacheFile("ignored")
+	if hintStore() != direct.cache {
+		t.Fatal("late installation displaced Go")
+	}
 	n, err := NodeWithDirectHints(node, key, "", "")
 	if err != nil || n.DirectAddrs() != "wss://10.0.0.1:9" {
 		t.Fatalf("Go lost file: %v", err)

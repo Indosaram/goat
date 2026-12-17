@@ -141,15 +141,15 @@ class GoatPenRsModule : Module() {
       GoatPenRustHintProvider.claimed().cache.waitLoaded(timeoutMs.coerceAtLeast(0).toUInt())
     }.runOnQueue(GoatPenRustHintProvider.queue)
 
-    AsyncFunction("directHintsForget") { nodeId: String ->
-      fenceDirectHints(nodeId)
-      GoatPenRustHintProvider.claimed().forget(nodeId)
+    AsyncFunction("directHintsForget") { nodeIds: List<String> ->
+      nodeIds.forEach(::fenceDirectHints)
+      GoatPenRustHintProvider.claimed().cache.forgetNodes(nodeIds)
     }.runOnQueue(GoatPenRustHintProvider.queue)
 
-    AsyncFunction("directHintsForgetStoredBefore") { nodeId: String, atMs: Double ->
+    AsyncFunction("directHintsForgetStoredBefore") { nodeIds: List<String>, atMs: Double ->
       require(atMs.isFinite() && atMs >= 0 && atMs < Long.MAX_VALUE.toDouble()) { "invalid direct hint cutoff" }
-      fenceDirectHints(nodeId)
-      GoatPenRustHintProvider.claimed().forgetStoredBefore(nodeId, atMs.toLong())
+      nodeIds.forEach(::fenceDirectHints)
+      GoatPenRustHintProvider.claimed().cache.forgetNodesStoredBefore(nodeIds, atMs.toLong())
     }.runOnQueue(GoatPenRustHintProvider.queue)
 
     AsyncFunction("directHintsClear") {

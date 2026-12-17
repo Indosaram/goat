@@ -7,8 +7,7 @@ import (
 )
 
 // The direct candidates each paired node told this phone (pen/mobile DirectAddrCache, contract "Direct addresses"):
-// The native adapter chooses the launch owner. Without one, legacy callers
-// can switch the local cache between memory and a file.
+// Before the native adapter resolves ownership, Go can only use memory.
 var direct = struct {
 	sync.Mutex
 	owner    DirectAddrOwner
@@ -18,24 +17,8 @@ var direct = struct {
 	cache    *mobile.DirectAddrCache
 }{cache: mobile.NewDirectAddrCache("")}
 
-func directCache() *mobile.DirectAddrCache {
-	direct.Lock()
-	defer direct.Unlock()
-	return direct.cache
-}
-
-// SetDirectAddrCacheFile loads a legacy Go file in the background. Once a
-// native owner is installed, only that owner may select the store and path.
-func SetDirectAddrCacheFile(path string) {
-	direct.Lock()
-	defer direct.Unlock()
-	if direct.owner != nil {
-		resolveLocked()
-		return
-	}
-	if path == direct.path {
-		return
-	}
+// Only resolveLocked may start a file loader, after the native registry chose Go.
+func loadDirectAddrCacheLocked(path string) {
 	direct.path, direct.cache = path, mobile.LoadDirectAddrCache(path)
 }
 

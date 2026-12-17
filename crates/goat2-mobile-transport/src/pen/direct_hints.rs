@@ -750,16 +750,30 @@ impl DirectHintStore {
         self.0.persist(seq)
     }
     pub fn forget(&self, node: &str) -> io::Result<()> {
-        self.barrier(|s| s.forget(node, None))
+        self.forget_nodes(&[node.to_owned()])
+    }
+    pub fn forget_nodes(&self, nodes: &[String]) -> io::Result<()> {
+        self.forget_batch(nodes, None)
     }
     pub fn forget_stored_before(&self, node: &str, at_ms: i64) -> io::Result<()> {
+        self.forget_nodes_stored_before(&[node.to_owned()], at_ms)
+    }
+    pub fn forget_nodes_stored_before(&self, nodes: &[String], at_ms: i64) -> io::Result<()> {
         if at_ms < 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "negative cutoff",
             ));
         }
-        self.barrier(|s| s.forget(node, Some(at_ms)))
+        self.forget_batch(nodes, Some(at_ms))
+    }
+    // A single barrier fences the entire sign-out before the loader or writer can block it.
+    fn forget_batch(&self, nodes: &[String], cutoff: Option<i64>) -> io::Result<()> {
+        self.barrier(|s| {
+            for node in nodes {
+                s.forget(node, cutoff);
+            }
+        })
     }
     pub fn clear(&self) -> io::Result<()> {
         self.barrier(State::clear)

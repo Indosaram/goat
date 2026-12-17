@@ -89,6 +89,13 @@ function autolinkedAndroidProject(packageName: string): string | undefined {
 }
 
 describe("goat-pen-rs linking", () => {
+  it("keeps the Go cache file behind the native owner decision", () => {
+    const bridge = NodePath.join(MODULE_DIR, "../goat-pen/go");
+    for (const name of NodeFS.readdirSync(bridge).filter((file) => file.endsWith(".go") && !file.endsWith("_test.go"))) {
+      expect(read(bridge, name), name).not.toMatch(/^func SetDirectAddrCacheFile\(/m);
+    }
+  });
+
   it("registers module classes that exist, under the names JS looks up", () => {
     expect(config.apple.modules).toEqual(["GoatPenRsModule", "GoatConversationCacheModule"]);
     for (const name of config.apple.modules) {
@@ -187,7 +194,13 @@ describe("goat-pen-rs linking", () => {
         const body = source.split('AsyncFunction("directHints' + name + '")')[1]?.split(/\b(?:Async)?Function\("/)[0] ?? "";
         expect(body).toContain(".runOnQueue(GoatPenRustHintProvider.queue)");
         expect(body).not.toContain("ensureTransport");
-        if (name.startsWith("Forget")) expect(body).toMatch(/fenceDirectHints\([^]*?claimed\(\)\.forget/);
+        if (name.startsWith("Forget")) {
+          const batch = name === "Forget" ? "forgetNodes" : "forgetNodesStoredBefore";
+          expect(body).toMatch(/nodeIds: (?:\[String\]|List<String>)/);
+          expect(body).toMatch(/for nodeId in nodeIds \{ self\.fenceDirectHints\(nodeId\) \}|nodeIds\.forEach\(::fenceDirectHints\)/);
+          expect(body.indexOf(`claimed().cache.${batch}(`)).toBeGreaterThan(body.indexOf("fenceDirectHints"));
+          expect(body.match(/claimed\(\)\.cache\.forget/g)).toHaveLength(1);
+        }
         if (name === "Clear") expect(body).toMatch(/clearDirectAddrs\(\)[^]*?forgetRelayWinners\(\)[^]*?claimed\(\)\.clear/);
       }
     }

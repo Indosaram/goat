@@ -226,7 +226,7 @@ and fail on the baseline.
 
 ## Verification Proofs
 
-None yet.
+See the implementation review follow-up below for working-tree proof against `6f9918eeae`.
 
 ## Open Gaps
 
@@ -318,3 +318,56 @@ load fences and the memory removal immediately under the state lock (Go `forgetL
 deletion stays pending: the load fence keeps the node out and the writer persists the removal after the load.
 Test: a loader blocked past both the 5 s store bound and the 2 s JS sign-out bound; afterwards neither memory, the
 rewritten file nor a fresh reopen contains the node.
+
+## Implementation review follow-up on 6f9918eeae823fed682b1cc8789d82b1e8be184d
+
+The following changes supersede A1, A4, A7 and A8 where they overlap.
+
+- Send one array for Rust-owned unpair or sign-out. Both native modules validate the cutoff before any fence,
+  invalidate each manager entry in memory and call one UniFFI operation. The store applies the full set under one
+  lock before waiting on load or disk. Keep the Go delegate's single-node API and the Go-owned cleanup sequence.
+- Distinguish a non-durable launch from a failed durable arm. In the latter case leave ownership to Go.
+  Remember completed loads whose marker could not be cleared and retry on health or foreground without clearing
+  a still-running loader or an outstanding socket marker.
+- Replay the real Go responder's relay answer through a file-backed cache and reopen it for a direct-only dial.
+  Allow loopback only in the host test fixture. Keep production path ownership and loopback policy intact.
+- No Swift, Kotlin or JS caller uses the Go cache path setter. Remove its gomobile export and open files only
+  through the installed owner's first resolution. Recheck the FIFO and reinstallation cases using that path.
+
+Verify the stalled loader, transient persistence failures, responder restart and native API boundaries first,
+then rerun both Rust crates, both Go scopes, bindings, mobile tests and repository checks.
+
+### Fail-first evidence
+
+- `cargo test -p goat2-mobile-transport --lib batch_cutoff_fences` using the serial single-node API
+  failed with the second token “still current” after the first barrier timed out. The same stalled loader
+  now exercises the batch method and proves stale tokens, rejected late completion and removal from the
+  merged state, rewritten file and reopened store. The fixture uses a 50 ms barrier and holds the loader
+  until after the timeout and the attempted late completion.
+- `cargo test -p goat2-client-ffi --test pen_transport_ffi relay_answer_persists` initially failed with
+  “no authenticated direct answer persisted” using the production opener, which excludes the loopback
+  responder. The host-only non-UniFFI opener allows the real responder and a fresh file read on restart.
+- In `apps/mobile`, `pnpm exec vitest run src/connection/penDirectAddrs.test.ts modules/goat-pen-rs/linking.test.ts`
+  reported 8 failures and 28 passes before the fixes. Two individual native calls replaced the expected array,
+  both bridges still used scalar arguments, the Go setter was exported, three failed durable reads or writes
+  still claimed Rust and two clear retries left the marker set. The updated queue check verifies both manager
+  fences and exactly one batch store call for each cleanup on both platforms.
+
+### Working-tree checks
+
+- `cargo test -p goat2-mobile-transport -p goat2-client-ffi` passed 135 tests (80 FFI, 55 transport),
+  0 failed, 0 ignored. The 10 Pen FFI tests include relay learning and the direct-only restart.
+  `cargo clippy -p goat2-mobile-transport -p goat2-client-ffi --all-targets -- -D warnings` and
+  `cargo fmt --check` exited 0. No debug bundles in the worktree's test dependencies.
+- In `apps/mobile/modules/goat-pen-rs/scripts`, `bash check-apple-deps.sh` passed for iOS, iOS Simulator
+  and Darwin arm64. `./generate-bindings.sh --check` produced deterministic default output and passed the
+  Swift 6 smoke test. Checked the generated array and cutoff signatures in both languages.
+- In `pen`, `go test -count=1 ./mobile/ ./conformance-vectors/` passed both packages. In
+  `apps/mobile/modules/goat-pen/go`, `go test -count=1 ./...` passed. In both directories
+  `go vet ./...` exited 0 and `gofmt -l .` listed no files.
+- In `apps/mobile`, `pnpm exec vitest run modules/goat-pen-rs/linking.test.ts src/connection/{penDirectAddrs,penTransportSwitch,penTransportBridge,platform,penMachines}.test.ts src/freezeGuard.test.ts`
+  passed 113 tests across 7 files. `pnpm --filter @goat/mobile typecheck` and
+  `node tools/oxlint-plugin-goat2/node_modules/oxlint/bin/oxlint` on all four changed TypeScript files exited 0.
+- `pnpm check:ratchets` passed (Rust files over 1000 lines stayed at 134/134).
+  `node scripts/check-discipline.ts HEAD` reported 0 findings and `git diff --check` was clean.
+- NOT RUN: Kotlin and Android builds (no JDK), Xcode and Release Hermes simulator proof (no Xcode).

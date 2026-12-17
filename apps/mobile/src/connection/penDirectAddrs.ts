@@ -9,8 +9,8 @@ import { armPenHintInit, penTransportLaunch } from "./penTransportSwitch";
 export interface PenDirectHintNative {
   claimDirectHints(): boolean;
   directHintsReady(timeoutMs: number): Promise<boolean>;
-  directHintsForget(nodeId: string): Promise<void>;
-  directHintsForgetStoredBefore(nodeId: string, atMs: number): Promise<void>;
+  directHintsForget(nodeIds: readonly string[]): Promise<void>;
+  directHintsForgetStoredBefore(nodeIds: readonly string[], atMs: number): Promise<void>;
   directHintsClear(): Promise<void>;
   directHintsNetworkChanged(): Promise<void>;
 }
@@ -41,8 +41,9 @@ export function claimPenDirectHintOwner(
   try {
     const native = penTransportLaunch().rolledBack ? null : lookup();
     if (typeof native?.claimDirectHints === "function") {
-      if (foreground) disarm = armPenHintInit();
-      if (native.claimDirectHints() === true) {
+      const marker = foreground ? armPenHintInit() : undefined;
+      if (typeof marker === "function") disarm = marker;
+      if (marker !== "failed" && native.claimDirectHints() === true) {
         slot.__GOAT_PEN_DIRECT_HINT_OWNER__ = native;
         // A failed readiness check leaves the marker armed for crash recovery.
         if (disarm) void waitForLoad(native, disarm).catch(() => undefined);
@@ -82,11 +83,11 @@ export async function forgetPenDirectAddrsForEnvironment(
     if (raw !== null && (JSON.parse(raw) as PenMachine).environmentId === environmentId) nodeIds.push(nodeId);
   }
   if (nodeIds.length === 0) return;
-  const native = rustPenDirectHints() ?? loadNative();
-  await settleAll(nodeIds.map(async (nodeId) => {
-    forgetPenSocketNodeState(nodeId);
-    await forgetNode(nodeId, native);
-  }));
+  for (const nodeId of nodeIds) forgetPenSocketNodeState(nodeId);
+  const store = rustPenDirectHints();
+  if (store) return store.directHintsForget(nodeIds);
+  const native = loadNative();
+  await settleAll(nodeIds.map((nodeId) => forgetGoNode(nodeId, native)));
 }
 
 /**
@@ -105,20 +106,15 @@ export async function forgetPenDirectAddrsForNodes(
     throw new Error("invalid direct address cutoff");
   }
   if (nodeIds.length === 0) return;
-  const native = rustPenDirectHints() ?? loadNative();
-  await settleAll(nodeIds.map((nodeId) => forgetNode(nodeId, native, storedBeforeMs)));
+  // Fence every node before the serial native queue can block on its first disk operation.
+  const store = rustPenDirectHints();
+  if (store) return store.directHintsForgetStoredBefore(nodeIds, storedBeforeMs);
+  const native = loadNative();
+  await settleAll(nodeIds.map((nodeId) => forgetGoNode(nodeId, native, storedBeforeMs)));
 }
 
-/**
- * A Rust owner fences any existing manager and persists the change in one native operation.
- * With Go ownership, fence the independent Rust manager first and still attempt Go if that fails.
- */
-async function forgetNode(nodeId: string, native: Promise<PenDirectAddrsNative> | PenDirectHintNative, storedBeforeMs?: number): Promise<void> {
-  if ("directHintsForget" in native) {
-    return storedBeforeMs === undefined
-      ? native.directHintsForget(nodeId)
-      : native.directHintsForgetStoredBefore(nodeId, storedBeforeMs);
-  }
+/** With Go ownership, fence the independent Rust manager first and still attempt Go if that fails. */
+async function forgetGoNode(nodeId: string, native: Promise<PenDirectAddrsNative>, storedBeforeMs?: number): Promise<void> {
   await inOrder(
     () => activeRustPenAdapter()?.forgetDirectAddrs(nodeId),
     async () => {

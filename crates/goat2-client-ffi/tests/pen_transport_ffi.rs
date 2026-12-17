@@ -842,3 +842,74 @@ fn direct_hint_owner_survives_manager_recreation_and_fences_refusals() {
     cache.note_network_changed();
     cache.clear().unwrap();
 }
+
+#[test]
+fn relay_answer_persists_the_phone_key_and_alone_connects_a_restarted_manager() {
+    let go = GoResponder::spawn();
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let path = dir.path().join("learned.json");
+    let open = || goat2_client_ffi::PenDirectHintCache::open_loopback_for_test(path.clone());
+    let cache = open();
+    let mgr =
+        PenTransportManager::new_with_direct_hint_cache(loopback_config(), cache.clone()).unwrap();
+    let mut opts = make_open_opts(&go, "learn", 1, "echo");
+    opts.local_sign_key_b64.clear();
+    let phone = pen_noise_pub_from_key(opts.local_noise_key_b64.clone()).unwrap();
+    let (listener, rx) = RecordingListener::new();
+    mgr.open_socket(opts.clone(), listener).unwrap();
+    wait_for(&rx, Duration::from_secs(10), |e| {
+        matches!(
+            e,
+            RecordedEvent::Open {
+                path: PenPathKind::Relay,
+                ..
+            }
+        )
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let saved: serde_json::Value = loop {
+        match std::fs::read(&path) {
+            Ok(bytes) => break serde_json::from_slice(&bytes).unwrap(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                assert!(
+                    Instant::now() < deadline,
+                    "no authenticated direct answer persisted"
+                );
+                // discipline-allow: test-fixed-sleep Poll for atomic publication after responder READY and relay open.
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) => panic!("read learned hints: {e}"),
+        }
+    };
+    let entry = &saved["nodes"][0];
+    assert_eq!(entry["node"], go.node_id);
+    assert_eq!(entry["key"], go.noise_pub_b64);
+    assert_eq!(entry["phone"], phone);
+    assert_eq!(
+        entry["addrs"],
+        serde_json::json!([format!("ws://{}", go.addr)])
+    );
+    mgr.shutdown();
+    drop(mgr);
+    drop(cache);
+
+    let reopened = open();
+    assert!(reopened.wait_loaded(10_000));
+    let mgr = PenTransportManager::new_with_direct_hint_cache(loopback_config(), reopened).unwrap();
+    opts.socket_id = "after-restart".into();
+    opts.relays.clear();
+    assert!(opts.direct.is_empty() && opts.fallback_relays.is_empty());
+    let (listener, rx) = RecordingListener::new();
+    mgr.open_socket(opts, listener).unwrap();
+    wait_for(&rx, Duration::from_secs(10), |e| {
+        matches!(
+            e,
+            RecordedEvent::Open {
+                path: PenPathKind::Direct,
+                ..
+            }
+        )
+    });
+    mgr.shutdown();
+}
