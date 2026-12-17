@@ -19,11 +19,13 @@ export async function flushThreadOutbox(): Promise<void> {
 export function enqueueThreadOutboxMessage(message: QueuedThreadMessage): Promise<void> {
   // The hydrating shell enters here synchronously without a card. The composer and MCP
   // already captured before awaiting. An explicit undefined is a standalone reading.
-  if (message.creation || "poolOwnerAtEnqueue" in message) return threadOutboxManager.enqueue(message);
+  if (message.creation) return threadOutboxManager.enqueue({ ...message, botSession: false });
   return threadOutboxManager.enqueue({
     ...message,
-    classificationUnknown: true,
-    poolOwnerAtEnqueue: captureThreadPoolOwner(message.environmentId),
+    ...(message.botSession === undefined ? { classificationUnknown: true } : {}),
+    poolOwnerAtEnqueue: "poolOwnerAtEnqueue" in message
+      ? message.poolOwnerAtEnqueue
+      : captureThreadPoolOwner(message.environmentId),
   });
 }
 

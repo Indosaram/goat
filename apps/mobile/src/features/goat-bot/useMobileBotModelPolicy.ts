@@ -1,7 +1,7 @@
 // S5c-C2 (PRD v3 §2.4 B1-B3) on the phone: reads and sends the S5c-C1b bot model policy through the session's goat2.*
 // methods (client-runtime goat2/botModelPolicyMethods.ts), the way goat2.phoneCapabilities is read. A session without
 // them (a GOAT 1 server, or a GOAT 2 host before this build) reads as "no policy" and shows nothing.
-import { BOT_CHAT_UNAVAILABLE, pinReplyOverrideOwner } from "@goat2/client-runtime/goatBot";
+import { BOT_CHAT_UNAVAILABLE, replyOverrideClientRequestId } from "@goat2/client-runtime/goatBot";
 import { EnvironmentSupervisor } from "@goat2/client-runtime/connection";
 import {
   GOAT2_BOT_MODEL_POLICY_METHODS,
@@ -24,6 +24,7 @@ import { useContext, useEffect, useState } from "react";
 import { connectionAtomRuntime } from "../../connection/runtime";
 import { mobileThreadBotChat } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { keepReplyOverrideOwner, releaseReplyOverrideOwner } from "./replyOverrideOwner";
 import { captureThreadPoolOwner } from "./mobilePoolOwner";
 
 type DynamicClient = Record<string, ((payload?: unknown) => Effect.Effect<unknown, unknown>) | undefined>;
@@ -76,7 +77,10 @@ export function useMobileBotModelPolicy(environmentId: EnvironmentId | null, thr
       environmentId,
       input: {
         method: GOAT2_BOT_MODEL_POLICY_METHODS.watchThread,
-        payload: { threadId, onChange: (facts: PolicyThreadFacts) => { if (live) setWatched({ key, facts }); } },
+        payload: { threadId, onChange: (facts: PolicyThreadFacts, resolvedClientRequestId?: string) => {
+          if (resolvedClientRequestId) void releaseReplyOverrideOwner(threadId, resolvedClientRequestId);
+          if (live) setWatched({ key, facts });
+        } },
       },
     }).then((r) => {
       const handle = AsyncResult.isSuccess(r) ? (r.value as { facts: PolicyThreadFacts; stop: () => void } | null) : null;
@@ -95,20 +99,29 @@ export function useMobileBotModelPolicy(environmentId: EnvironmentId | null, thr
   }, [call, environmentId, threadId, key]);
   const replyOverride = async (input: Goat2ReplyOverrideInput) => {
     if (environmentId === null) return UNREACHABLE;
-    const owner = pinReplyOverrideOwner(environmentId, input.clientRequestId, () => captureThreadPoolOwner(environmentId));
+    const owner = await keepReplyOverrideOwner(
+      input.threadId, input.clientRequestId, captureThreadPoolOwner(environmentId),
+    ).catch(() => null);
     const botChat = mobileThreadBotChat(registry, environmentId, input.threadId, owner);
     if (botChat === null) return { ok: false, message: BOT_CHAT_UNAVAILABLE, unavailable: null } as const;
     const r = await call({ environmentId, input: {
       method: GOAT2_BOT_MODEL_POLICY_METHODS.replyOverride, payload: { ...input, botChat },
     } });
-    return AsyncResult.isSuccess(r) ? asResult(r.value) : UNREACHABLE;
+    const result = AsyncResult.isSuccess(r) ? asResult(r.value) : UNREACHABLE;
+    if (result.ok && input.requestId) await releaseReplyOverrideOwner(input.threadId, input.clientRequestId);
+    return result;
   };
+  const facts = watched !== null && watched.key === key ? watched.facts : EMPTY_FACTS;
   const resend = async (thread: string, requestId: string) => {
     if (environmentId === null) return UNREACHABLE;
     const r = await call({ environmentId, input: { method: GOAT2_BOT_MODEL_POLICY_METHODS.resend, payload: { threadId: thread, requestId } } });
-    return AsyncResult.isSuccess(r) ? asResult(r.value) : UNREACHABLE;
+    const result = AsyncResult.isSuccess(r) ? asResult(r.value) : UNREACHABLE;
+    if (result.ok && threadId === thread && facts.refusal?.requestId === requestId) {
+      await releaseReplyOverrideOwner(thread, replyOverrideClientRequestId(facts.refusal.runId));
+    }
+    return result;
   };
-  return { supported, facts: watched !== null && watched.key === key ? watched.facts : EMPTY_FACTS, replyOverride, resend };
+  return { supported, facts, replyOverride, resend };
 }
 
 export interface MobileBotBackups {

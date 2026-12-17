@@ -113,6 +113,15 @@ function queuedMessage(input: {
 }
 
 describe("thread outbox", () => {
+  it("distinguishes known chats and workers from legacy rows after restart", () => {
+    const original = queuedMessage({ messageId: "known", createdAt: "2026-09-06T12:00:00.000Z" });
+    expect(decodeQueuedThreadMessage({ ...original, schemaVersion: 3 })).toEqual(original);
+    for (const botSession of [true, false]) {
+      const message = { ...original, botSession };
+      expect(decodeQueuedThreadMessage(JSON.parse(JSON.stringify(encodeQueuedThreadMessage(message))))).toEqual(message);
+    }
+  });
+
   it("retains unknown classification without an owner across a restart", () => {
     const message = {
       ...queuedMessage({ messageId: "hydrating", createdAt: "2026-09-06T12:00:00.000Z" }),

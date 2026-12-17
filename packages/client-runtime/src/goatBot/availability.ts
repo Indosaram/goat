@@ -5,6 +5,7 @@ import {
   type ExecutionEnvironmentCapabilities,
   type ThreadId,
 } from "@goat2/contracts";
+import { decodeRemoteMachineThreadId } from "@goat2/client/remote-thread-identity";
 import { SESSION_ENDED_STEP } from "../connection/diagnosis.ts";
 import {
   pickGoatBotHomeCandidate,
@@ -23,12 +24,24 @@ type OverrideOwnerReading = ChannelListBotsInput["expectedPoolOwner"] | null;
 // Keep only the first reading, never the held text, a session or a route callback.
 const overrideOwners = new Map<string, OverrideOwnerReading>();
 
+export const replyOverrideClientRequestId = (runId: string) => "bot-model-override:" + runId;
+
+// A relayed thread and a direct Hub pairing can reach the very same refusal.
+// The dock's clientRequestId is stable even when the request.opened line is paged out.
+export function replyOverrideKey(threadId: string, clientRequestId: string): string {
+  return JSON.stringify([decodeRemoteMachineThreadId(threadId)?.threadId ?? threadId, clientRequestId]);
+}
+
+export function retireReplyOverrideOwner(threadId: string, clientRequestId: string): void {
+  overrideOwners.delete(replyOverrideKey(threadId, clientRequestId));
+}
+
 export function pinReplyOverrideOwner(
-  environmentId: string,
+  threadId: string,
   clientRequestId: string,
   read: () => OverrideOwnerReading,
 ): OverrideOwnerReading {
-  const key = JSON.stringify([environmentId, clientRequestId]);
+  const key = replyOverrideKey(threadId, clientRequestId);
   // undefined (standalone) and null (unavailable) are both captured readings.
   if (!overrideOwners.has(key)) overrideOwners.set(key, read());
   return overrideOwners.get(key);

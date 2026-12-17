@@ -291,6 +291,7 @@ it("pins a Hub chat before async composer work and keeps the draft when the Hub 
     state.thread.source.botSession = false;
     await useThreadComposerState().onSendMessage();
     expect(state.enqueue).toHaveBeenCalledOnce();
+    expect(state.enqueue).toHaveBeenCalledWith(expect.objectContaining({ botSession: false }));
   } finally {
     state.thread.source.botSession = false;
     session.close();

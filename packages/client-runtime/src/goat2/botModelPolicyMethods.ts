@@ -17,7 +17,9 @@ import {
   type PolicyThreadFacts,
 } from "@goat2/contracts-rs";
 import * as Effect from "effect/Effect";
-import { BOT_CHAT_UNAVAILABLE, pinReplyOverrideOwner } from "../goatBot/availability.ts";
+import {
+  BOT_CHAT_UNAVAILABLE, pinReplyOverrideOwner, replyOverrideClientRequestId, replyOverrideKey, retireReplyOverrideOwner,
+} from "../goatBot/availability.ts";
 import type { BotChatTarget } from "../operations/commands.ts";
 import { applyGoat2BotChanged, getGoat2CachedBots, sameOwner, verifiedBotChatOwner } from "./botMethods.ts";
 import { wireThread } from "./remoteThreadIdentity.ts";
@@ -28,7 +30,7 @@ import { GOAT2_BOT_MODEL_POLICY_METHODS, type Goat2BotBackups, type Goat2PolicyC
 export { GOAT2_BOT_MODEL_POLICY_METHODS };
 
 
-type Listener = (facts: PolicyThreadFacts) => void;
+type Listener = (facts: PolicyThreadFacts, resolvedClientRequestId?: string) => void;
 interface ThreadEntry {
   facts: PolicyThreadFacts;
   signature: string;
@@ -66,9 +68,15 @@ export function recordGoat2BotModelPolicyLines(wire: Goat2Wire, threadId: string
   const entry = entryFor(wire, threadId);
   const next = signature(facts);
   if (next === entry.signature) return;
+  // A page without the refusal is not proof that a lost acknowledgement landed.
+  const held = entry.facts.refusal;
+  const resolved = held?.requestId && lines.some(line =>
+    "type" in line && line.type === "request.resolved" && "requestId" in line && line.requestId === held.requestId)
+    ? replyOverrideClientRequestId(held.runId) : undefined;
+  if (resolved) settleOverride(wire, threadId, resolved);
   entry.facts = facts;
   entry.signature = next;
-  for (const listener of entry.listeners) listener(facts);
+  for (const listener of entry.listeners) listener(facts, resolved);
 }
 
 export function getGoat2BotModelPolicyFacts(wire: Goat2Wire, threadId: string): PolicyThreadFacts {
@@ -102,6 +110,9 @@ const NOT_SUPPORTED: Goat2PolicyCommandResult = {
   unavailable: null,
 };
 
+// Suppress a stale dock tap until the thread projection catches up. Only the last
+// acknowledgement on this wire is needed, independent of the number of past sends.
+const lastResolved = new WeakMap<Goat2Wire, string>();
 const attemptRegistries = new WeakMap<object, Map<string, ModelSelection>>();
 function attemptsFor(wire: Goat2Wire): Map<string, ModelSelection> {
   let attempts = attemptRegistries.get(wire);
@@ -112,7 +123,13 @@ function attemptsFor(wire: Goat2Wire): Map<string, ModelSelection> {
   return attempts;
 }
 
-/** The model the first one-reply attempt under this key used, while this session lives; null before any attempt. */
+function settleOverride(wire: Goat2Wire, threadId: string, clientRequestId: string) {
+  lastResolved.set(wire, replyOverrideKey(threadId, clientRequestId));
+  attemptRegistries.get(wire)?.delete(clientRequestId);
+  retireReplyOverrideOwner(threadId, clientRequestId);
+}
+
+/** The first attempted model while this session still has an unsettled reply. */
 export function goat2ReplyOverrideAttempt(wire: Goat2Wire, clientRequestId: string): ModelSelection | null {
   return attemptRegistries.get(wire)?.get(clientRequestId) ?? null;
 }
@@ -146,7 +163,10 @@ export function sendGoat2ReplyOverride(wire: Goat2Wire, input: Goat2ReplyOverrid
     // A replacement wire must honor the same hold, even if the previous acknowledgement was lost.
     const hello = yield* wire.hello.pipe(Effect.catch(() => Effect.succeed(null)));
     if (!hello) return UNKNOWN;
-    const pinned = pinReplyOverrideOwner(hello.environmentId, input.clientRequestId, () =>
+    if (lastResolved.get(wire) === replyOverrideKey(input.threadId, input.clientRequestId)) {
+      return { ok: false, message: BOT_CHAT_UNAVAILABLE, unavailable: null };
+    }
+    const pinned = pinReplyOverrideOwner(input.threadId, input.clientRequestId, () =>
       input.botChat === null ? null : input.botChat?.expectedPoolOwner);
     const owner = yield* verifiedBotChatOwner(wire, input.botChat);
     if (pinned === null || owner === null || !sameOwner(pinned, owner)) {
@@ -167,13 +187,22 @@ export function sendGoat2ReplyOverride(wire: Goat2Wire, input: Goat2ReplyOverrid
       input.clientRequestId,
     );
     if (!sent.ok || !input.requestId) return sent;
-    return yield* run(wire, { type: "resolve_request", ...target, requestId: input.requestId, outcome: "dropped" } as CommandBody);
+    const resolved = yield* run(wire, { type: "resolve_request", ...target, requestId: input.requestId, outcome: "dropped" } as CommandBody);
+    if (resolved.ok) settleOverride(wire, input.threadId, input.clientRequestId);
+    return resolved;
   });
 }
 
 /** Answers a refused run's resend request with Resend: the host checks the model again before sending. */
 export function resendGoat2HeldInput(wire: Goat2Wire, input: { readonly threadId: string; readonly requestId: string }): Effect.Effect<Goat2PolicyCommandResult> {
-  return run(wire, { type: "resolve_request", threadId: input.threadId, requestId: input.requestId, outcome: "resend" } as CommandBody);
+  return Effect.gen(function* () {
+    const held = getGoat2BotModelPolicyFacts(wire, input.threadId).refusal;
+    const result = yield* run(wire, { type: "resolve_request", threadId: input.threadId, requestId: input.requestId, outcome: "resend" } as CommandBody);
+    if (result.ok && held?.requestId === input.requestId) {
+      settleOverride(wire, input.threadId, replyOverrideClientRequestId(held.runId));
+    }
+    return result;
+  });
 }
 
 

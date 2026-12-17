@@ -534,7 +534,8 @@ export function ThreadMcpApp(props: {
           if (!(await confirm(`Send this message from ${app.server}?`, text, "Send"))) {
             throw new McpAppHostRefusal("Declined by the user.");
           }
-          if (latest.current.props.environmentId !== environmentId ||
+          if (currentHost.current !== documentHost ||
+              latest.current.props.environmentId !== environmentId ||
               latest.current.props.conversationThreadId !== conversationThreadId) {
             throw new McpAppHostRefusal("The conversation changed. Try again.");
           }

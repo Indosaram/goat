@@ -1,4 +1,4 @@
-import { CommandId, EnvironmentId, MessageId, ThreadId } from "@goat2/contracts";
+import { CommandId, EnvironmentId, MessageId, ProjectId, ThreadId } from "@goat2/contracts";
 import { expect, it, vi } from "vite-plus/test";
 import {
   enqueueThreadOutboxMessage,
@@ -26,6 +26,9 @@ it("captures only uncaptured hydration entries, preserving an explicit empty tap
   const captured = { ...message, poolOwnerAtEnqueue: undefined, classificationUnknown: true };
   await enqueueThreadOutboxMessage(captured);
   expect(enqueue).toHaveBeenLastCalledWith(captured);
+  const creation = { projectId: ProjectId.make("project"), workspaceMode: "local" as const, branch: null, worktreePath: null };
+  await enqueueThreadOutboxMessage({ ...message, creation });
+  expect(enqueue).toHaveBeenLastCalledWith({ ...message, creation, botSession: false });
 });
 
 it("rejects update flush when a queued outbox write fails (#3830)", async () => {

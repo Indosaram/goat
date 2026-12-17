@@ -151,3 +151,78 @@ Observed verification on `e0b1474c50`:
 
 NOT RUN: a Hub with a real secondary machine end to end; covered by the fake-host e2e and component tests.
 NOT RUN: iOS Release Hermes simulator check of the mobile commits on this build machine (no Xcode); the coordinator runs it on another Mac.
+
+## Mobile review round 3
+
+Local base `e25f0c72ef71384d8d3d551c8faca677ce0af8f3`. The earlier process-only pin
+in `packages/client-runtime/src/goatBot/availability.ts:24` lost the first reading at
+restart. A secondary also scopes the same thread differently from a direct Hub pairing.
+
+### Plan and audit
+
+- Use the raw thread ID and stable override request ID from
+  `apps/mobile/src/features/goat-bot/GoatBotModelDock.tsx:137`. Save the tap reading
+  before dispatch in the mobile policy hook, then validate the route and roster again.
+  Refuse unreadable storage and mismatches. Check restart, route changes and missing readings.
+- Retain pins through failed sends and failed resolution. Check retirement after confirmation
+  in both storage and the runtime. Check a pending MCP confirmation across WebView detach.
+- Mark newly queued bot, non-bot and unknown rows explicitly. Per the lead, pre-existing
+  rows from `origin/goat2` keep the original missing-card removal behavior. The intermediate
+  `129114cd02` format never shipped. GOAT 1 at `bd37d35b333b06b79ef3de8c69716730300e1510`
+  forwards rows in `apps/mobile/src/state/thread-outbox.ts:18` and has no Hub pins.
+- Rerun both suites above, the workspace checks and staged discipline checks before committing.
+
+### Decisions
+
+`apps/mobile/src/features/goat-bot/replyOverrideOwner.ts` serializes read-or-create
+operations and uses the existing atomic file writer under Expo Documents. Each record
+holds the four owner fields or an explicit standalone or unavailable tag. The key uses
+the unwrapped thread ID and the run's stable client request ID, which remains present
+when the host's request-opened line falls outside loaded history. The hook checks the
+tap against the saved value and the current route after the write. The runtime verifies
+the roster before sending. No held text is saved.
+
+A successful drop, a successful resend of the matching request, or an explicit matching
+`request.resolved` for the watched refusal retires the pin. A missing refusal, an
+ambiguous answer, or a send without confirmation of the hold's resolution keeps it.
+The runtime keeps just the last acknowledged key per live wire to suppress a stale
+second tap. A file deletion failure warns and preserves the successful host result.
+
+New chat and worker rows carry `botSession: true` and `botSession: false` respectively.
+New thread creation is non-bot. A missing card at submission uses
+`classificationUnknown: true`. Legacy rows keep both fields absent across decoding.
+MCP checks that the originating document host is still attached after confirmation.
+
+### Failure-first verification
+
+On the local base, before production edits:
+
+- `pnpm --filter @goat/mobile test --maxWorkers=4 useMobileBotModelPolicy.test.ts`
+  failed all 6 initial tests. Generation 2 reached dispatch after a restart, a route
+  switch, and both together. The mock disk held zero files at dispatch for both owner
+  and standalone readings. The persistence failure case also dispatched.
+- `pnpm --filter @goat/mobile test --maxWorkers=4 McpAppWebView.test.tsx use-thread-composer-state.redirect.test.ts thread-outbox-flush.test.ts`
+  failed 3 and passed 21. Confirming after unmount queued one message. A worker and a
+  new thread both lacked an explicit non-bot classification.
+- `pnpm --filter @goat2/client-runtime test --maxWorkers=2 goat2/botModelPolicyMethods.test.ts`
+  failed 1 and passed 13. After a confirmed drop the old standalone pin remained.
+  With only drop cleanup implemented, the added resend and explicit resolution cases
+  both failed and 14 passed. All 16 passed after handling both confirmations.
+
+### Final local checks
+
+- The mobile suite under **Observed verification**, with `useMobileBotModelPolicy.test.ts`
+  appended, passed 452 tests in 24 files. The client-runtime command there passed 338
+  tests in 11 files. Neither skipped tests. Restart tests reset the modules with
+  `vi.resetModules()` and keep the file double across attempts.
+- `pnpm lint:oxlint` exited 0. `python3 scripts/check-frontend-layers.py` checked 6,732
+  files and found zero new violations or exemptions.
+- `pnpm -r typecheck` passed all 21 projects. `pnpm check:ratchets` passed on 12,324
+  source files with 353/353 client-runtime production files. `pnpm check:i18n` reported
+  zero missing keys and zero problems in nine languages.
+- `node scripts/check-discipline.ts` and `node scripts/check-discipline.ts HEAD "$(git write-tree)"`
+  reported zero findings. `git diff --check` and `git diff --cached --check` passed.
+
+NOT RUN: Release Hermes simulator and paired live-host checks. This machine has the command
+line tools selected without full Xcode. The coordinator handles simulator proof.
+NOT RUN: Remote CI, push and PR. This assignment ends at one local commit.

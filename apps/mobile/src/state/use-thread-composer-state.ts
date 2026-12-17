@@ -848,8 +848,7 @@ export function useThreadComposerState() {
     clearThreadComposerError(threadKey);
     const enqueuePromise = enqueueThreadOutboxMessage({
       poolOwnerAtEnqueue,
-      ...(botSession ? { botSession } : {}),
-      ...(!hasThreadShell && !botSession ? { classificationUnknown: true } : {}),
+      ...(hasThreadShell || botSession ? { botSession } : { classificationUnknown: true }),
       environmentId: selectedThreadShell.environmentId,
       threadId: selectedThreadShell.id,
       messageId,
