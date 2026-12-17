@@ -46,6 +46,33 @@ const DELEGATION_TOOLS: &[&str] = &[
     "workflow",
 ];
 
+/// mhc's gateway thread tools (maho-gateway `threads.rs` `THREAD_TOOL_NAMES`, same order): they
+/// start, message, hand off to and steer other mhc sessions, so they are delegation too.
+const THREAD_TOOLS: &[&str] = &[
+    "thread_create",
+    "thread_list",
+    "thread_read",
+    "thread_send",
+    "thread_interrupt",
+    "thread_close",
+    "thread_handoff",
+    "thread_rename",
+    "thread_set_model",
+    "thread_set_reasoning",
+    "thread_archive",
+    "thread_report",
+    "thread_outbox",
+    "thread_outbox_ack",
+    "thread_answer",
+    "thread_bind",
+    "thread_bindings",
+];
+
+/// mhc's tool that schedules future mhc runs: maho-ext-schedule `SCHEDULE_PROMPT_TOOL`, whose due
+/// jobs start `mhc -p --session <session> <message>` (maho-cli `schedule_delivery.rs`).
+/// `schedule_wakeup` (maho-ext-loop) only re-enters the current session's `/loop`, so it stays.
+const SCHEDULE_TOOLS: &[&str] = &["schedule_prompt"];
+
 /// mhc's computer-use tools (maho-browser), always excluded: GOAT has no computer use for mhc.
 const COMPUTER_TOOLS: &[&str] = &["computer", "computer_actions"];
 
@@ -82,9 +109,9 @@ pub(super) fn reject_reserved_launch_args(args: &[String]) -> Result<(), String>
 }
 
 /// Take every `--exclude-tools`/`-xt` out of `args` and return the rest with one merged,
-/// comma-separated list: the user's names, then the delegation tools when native subagents are
-/// off (`native_subagent_limit == Some(0)`), then the computer tools. mhc keeps only the last
-/// `--exclude-tools` it is given, so GOAT emits exactly one.
+/// comma-separated list: the user's names, then the delegation, thread and schedule tools when
+/// native subagents are off (`native_subagent_limit == Some(0)`), then the computer tools. mhc
+/// keeps only the last `--exclude-tools` it is given, so GOAT emits exactly one.
 pub(super) fn merge_exclude_tools(
     args: Vec<String>,
     native_subagent_limit: Option<u32>,
@@ -111,12 +138,12 @@ pub(super) fn merge_exclude_tools(
             rest.push(value);
         }
     }
-    let delegation: &[&str] = if native_subagent_limit == Some(0) {
-        DELEGATION_TOOLS
+    let delegation: &[&[&str]] = if native_subagent_limit == Some(0) {
+        &[DELEGATION_TOOLS, THREAD_TOOLS, SCHEDULE_TOOLS]
     } else {
         &[]
     };
-    for name in delegation.iter().chain(COMPUTER_TOOLS) {
+    for name in delegation.iter().copied().flatten().chain(COMPUTER_TOOLS) {
         if !excluded.iter().any(|existing| existing == name) {
             excluded.push((*name).to_owned());
         }

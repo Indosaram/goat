@@ -303,6 +303,10 @@ async fn mhc_user_exclusions_merge_with_delegation_tools_into_one_flag() {
         "team_create",
         "workpool",
         "workflow",
+        "thread_create",
+        "thread_send",
+        "thread_handoff",
+        "schedule_prompt",
         "computer",
     ] {
         assert!(excluded.contains(&name), "{name} not in {excluded:?}");
@@ -323,7 +327,10 @@ fn exclusions_add_delegation_tools_only_when_native_subagents_are_off() {
         closed,
         "foo,bar,baz,task,task_output,task_list,task_resume,task_cancel,task_send,team_create,\
          team_members,team_message,team_wait,team_stop,team_task_create,team_task_list,\
-         team_task_get,team_task_update,workpool,workflow,computer,computer_actions"
+         team_task_get,team_task_update,workpool,workflow,thread_create,thread_list,thread_read,\
+         thread_send,thread_interrupt,thread_close,thread_handoff,thread_rename,thread_set_model,\
+         thread_set_reasoning,thread_archive,thread_report,thread_outbox,thread_outbox_ack,\
+         thread_answer,thread_bind,thread_bindings,schedule_prompt,computer,computer_actions"
     );
 }
 
