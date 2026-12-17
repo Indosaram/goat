@@ -139,10 +139,8 @@ impl Translator {
             .filter(|t| !t.trim().is_empty());
         let request_id = RequestId::new(Self::item_id(turn, id).0);
         if let Some((head, detail)) = self.mhc_permission(event) {
-            let file = matches!(
-                head.strip_prefix(MHC_PERMISSION_TITLE),
-                Some("edit" | "write")
-            );
+            // mhc asks for every file tool (edit, write, apply_patch, multiedit) as `edit`.
+            let file = head.strip_prefix(MHC_PERMISSION_TITLE) == Some("edit");
             // A prompt GOAT never remembers gets no "for session" choice, which would do nothing
             // (as Codex's `command_options` when session approval is disallowed). The key is the
             // one the pump caches under.
