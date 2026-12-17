@@ -256,6 +256,12 @@ impl EngineFactory for PiFactory {
             .and_then(|i| i.append_system_prompt.as_ref())
             .filter(|p| !p.is_empty())
         {
+            // GOAT's instructions name its tools as GOAT serves them; mhc lists them prefixed.
+            let prompt = if self.profile == PiProfile::Mhc {
+                crate::pi::mhc::append_system_prompt(prompt)
+            } else {
+                prompt.clone()
+            };
             launch
                 .args
                 .extend(["--append-system-prompt".into(), prompt.into()]);

@@ -83,6 +83,17 @@ const COMPUTER_TOOLS: &[&str] = &["computer", "computer_actions"];
 /// (maho-ext-tool-search `tool.rs`); both are in mhc's `INTERNAL_PERMISSION_TOOLS`.
 const ALLOW_RULES: &str = "mcp_goat_goat_describe=allow,todo=allow,tool_search=allow";
 
+/// Ends the session instructions mhc gets. GOAT's shared instructions name the tools as GOAT
+/// serves them (`goat_describe`, `goat_call`, `goat_<resource>_<verb>`); mhc lists MCP tools as
+/// `mcp_<server>_<tool>` and GOAT's server here serves no per-path tools.
+pub(super) const GOAT_TOOL_NOTE: &str = "## GOAT tools in mhc
+Here GOAT's tools are `mcp_goat_goat_describe` (for `goat_describe`), `mcp_goat_goat_call` (for `goat_call`) and `mcp_goat_goat_screen_run` (for `screen.run`, when listed). There are no `goat_<resource>_<verb>` tools: call every other path with `mcp_goat_goat_call` `{path,args}`.";
+
+/// The `--append-system-prompt` value for mhc: the host's instructions, then [GOAT_TOOL_NOTE].
+pub(super) fn append_system_prompt(instructions: &str) -> String {
+    format!("{instructions}\n\n{GOAT_TOOL_NOTE}")
+}
+
 /// Plan mode never edits or runs commands; mhc's `edit` permission covers edit, write,
 /// apply_patch and multiedit.
 const PLAN_DENY_RULES: &str = "edit=deny,bash=deny,eval=deny,ast_grep_replace=deny";

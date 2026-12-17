@@ -1,6 +1,9 @@
 //! The mhc launch profile: GOAT's MCP server and permissions reach mhc through its own flags, and
 //! the Pi and OmO launches stay as they were.
-use super::mhc::{mcp_config, merge_exclude_tools, permission_args, reject_reserved_launch_args};
+use super::mhc::{
+    append_system_prompt, mcp_config, merge_exclude_tools, permission_args,
+    reject_reserved_launch_args,
+};
 use super::{PiFactory, PiProfile, resolve_launch_args};
 use crate::process::cli_path_fixture::CliPath;
 use goat2_contracts::{EngineConfig, ModelSelection, ProviderInteractionMode, RuntimeMode};
@@ -196,6 +199,7 @@ async fn mhc_full_access_argv_has_one_permission_preset_rule_and_exclusion() {
     let handle = start(&path, PiProfile::Mhc, |_| {}).await.unwrap();
     let argv = recorded_argv(&path);
     let config_path = value_after(&argv, "--mcp-config").to_owned();
+    let prompt = append_system_prompt("fixture-instructions");
 
     assert_eq!(
         argv,
@@ -203,7 +207,7 @@ async fn mhc_full_access_argv_has_one_permission_preset_rule_and_exclusion() {
             "--mode",
             "rpc",
             "--append-system-prompt",
-            "fixture-instructions",
+            &prompt,
             "--mcp-config",
             &config_path,
             "--permission-preset",
@@ -214,6 +218,37 @@ async fn mhc_full_access_argv_has_one_permission_preset_rule_and_exclusion() {
             "computer,computer_actions",
         ])
     );
+    handle.session.shutdown().await;
+}
+
+/// GOAT's shared instructions say `goat_describe`/`goat_call`; mhc only has GOAT's tools under
+/// `mcp_goat_<tool>`, so the mhc prompt must name each tool GOAT's server gives mhc that way.
+#[tokio::test]
+async fn mhc_instructions_name_goat_tools_by_their_mhc_names() {
+    let path = CliPath::new("mhc", &[RECORDING]);
+    let handle = start(&path, PiProfile::Mhc, |_| {}).await.unwrap();
+    let argv = recorded_argv(&path);
+    let prompt = value_after(&argv, "--append-system-prompt");
+    let config = mcp_config(
+        &McpEndpoint {
+            url: GOAT_URL.into(),
+            bearer_token: TOKEN.into(),
+        },
+        &[],
+    );
+
+    assert!(prompt.starts_with("fixture-instructions\n\n"), "{prompt}");
+    let direct = config["mcpServers"]["goat"]["directTools"]
+        .as_array()
+        .expect("GOAT directTools");
+    for tool in direct
+        .iter()
+        .map(|tool| tool.as_str().expect("tool name"))
+        .chain(["goat_screen_run"])
+    {
+        let name = format!("mcp_goat_{tool}");
+        assert!(prompt.contains(&format!("`{name}`")), "{name} not in {prompt}");
+    }
     handle.session.shutdown().await;
 }
 
