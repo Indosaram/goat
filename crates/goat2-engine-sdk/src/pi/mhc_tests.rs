@@ -350,6 +350,35 @@ fn plan_mode_overrides_every_runtime_mode() {
     }
 }
 
+/// mhc silently drops a `--permission` entry it cannot parse (maho-ext-permission-system
+/// `src/cli.rs:3-28` `parse_permission_flag`: `permission[:pattern]=allow|ask|deny`, no part
+/// empty), so every rule GOAT sends must have that form.
+#[test]
+fn every_goat_permission_rule_parses_under_mhc_grammar() {
+    let modes = [
+        RuntimeMode::FullAccess,
+        RuntimeMode::AutoAcceptEdits,
+        RuntimeMode::ApprovalRequired,
+        RuntimeMode::Auto,
+        RuntimeMode::Unknown("custom".into()),
+    ];
+    for mode in modes {
+        for plan in [false, true] {
+            let [_, _, _, rules] = permission_args(&mode, plan);
+            for entry in rules.split(',') {
+                let (left, action) = entry.split_once('=').unwrap_or_default();
+                let (permission, pattern) = left.split_once(':').unwrap_or((left, "*"));
+                assert!(
+                    !permission.is_empty()
+                        && !pattern.is_empty()
+                        && matches!(action, "allow" | "ask" | "deny"),
+                    "{entry:?} in {rules:?}"
+                );
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn mhc_user_exclusions_merge_with_delegation_tools_into_one_flag() {
     let path = CliPath::new("mhc", &[RECORDING]);
