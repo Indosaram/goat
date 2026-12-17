@@ -36,6 +36,7 @@ export function createCoalescedCursorKvStore(
   const supersededDuringAsync = new Map<string, string | null>();
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   let inFlightFlush: Promise<void> | null = null;
+  let clearEpoch = 0;
 
   const cancelTimer = () => {
     if (flushTimer !== null) {
@@ -83,6 +84,7 @@ export function createCoalescedCursorKvStore(
     for (const [key, value] of batch) {
       inFlight.set(key, value);
     }
+    const startClearEpoch = clearEpoch;
     const run = (async () => {
       try {
         if (store.flushBatchAsync !== undefined) {
@@ -91,6 +93,7 @@ export function createCoalescedCursorKvStore(
           applySync(batch);
         }
       } catch {
+        if (clearEpoch !== startClearEpoch) return;
         // Fall back to best-effort sync write only if keys have not already been superseded.
         const remaining = batch.filter(
           ([key]) => !dirty.has(key) && !supersededDuringAsync.has(key),
@@ -104,7 +107,7 @@ export function createCoalescedCursorKvStore(
     } finally {
       inFlight.clear();
       if (inFlightFlush === run) inFlightFlush = null;
-      if (supersededDuringAsync.size > 0) {
+      if (clearEpoch === startClearEpoch && supersededDuringAsync.size > 0) {
         const reapply = Array.from(supersededDuringAsync.entries()).filter(
           ([key]) => !dirty.has(key),
         );
@@ -148,8 +151,10 @@ export function createCoalescedCursorKvStore(
     flushAsync,
     flushSync,
     clearPending: () => {
+      clearEpoch += 1;
       cancelTimer();
       dirty.clear();
+      inFlight.clear();
       supersededDuringAsync.clear();
     },
     pendingCount: () => dirty.size,

@@ -127,6 +127,9 @@ export function useAgentNotificationNavigation(
         });
         const key = `${payload.focused ? "1" : "0"}\0${payload.activeThreadIds.join(",")}\0${payload.viewingInbox ? "1" : "0"}\0${payload.voiceActive ? "1" : "0"}`;
         if (lastSent.get(environmentId) === key || inFlight.get(environmentId) === key) continue;
+        // Clear lastSent immediately before sending a new key so an A -> B (in-flight) -> A
+        // transition does not suppress the return to A.
+        lastSent.delete(environmentId);
         const gen = (attemptGen.get(environmentId) ?? 0) + 1;
         attemptGen.set(environmentId, gen);
         inFlight.set(environmentId, key);

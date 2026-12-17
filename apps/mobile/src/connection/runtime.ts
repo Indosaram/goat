@@ -534,6 +534,7 @@ export function createMobileGoat2CursorPersistence(kv: HotShellKvStore = default
           (encoded.length <= LEGACY_MAX_SHELL_BASELINE_BYTES &&
             utf8ByteLength(encoded) <= LEGACY_MAX_SHELL_BASELINE_BYTES);
         if (fitsLegacy) {
+          overCapByEnv.delete(environmentId);
           kv.setStringSync(legacyKey, encoded);
           legacyCleared.delete(environmentId);
           if (kv.getStringSync(shellColdIndexHeaderKey(environmentId)) !== null) {

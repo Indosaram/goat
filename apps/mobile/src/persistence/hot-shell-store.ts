@@ -175,8 +175,16 @@ export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): Hot
   let cacheEpoch = 0;
   const keyVersion = new Map<string, number>();
 
+  const maxKeyVersionEntries = 1024;
   const bumpKey = (key: string): number => {
-    const next = (keyVersion.get(key) ?? 0) + 1;
+    const existing = keyVersion.get(key);
+    const next = (existing ?? 0) + 1;
+    if (existing !== undefined) {
+      keyVersion.delete(key);
+    } else if (keyVersion.size >= maxKeyVersionEntries) {
+      const oldest = keyVersion.keys().next();
+      if (!oldest.done) keyVersion.delete(oldest.value);
+    }
     keyVersion.set(key, next);
     return next;
   };
@@ -191,6 +199,9 @@ export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): Hot
 
   const cacheSet = (key: string, value: string | null) => {
     cacheEvict(key);
+    // UTF-8 byte length is always >= JS UTF-16 code unit length, so oversized payloads
+    // short-circuit in O(1) without scanning megabytes in JS.
+    if (value !== null && value.length > maxReadCacheValueBytes) return;
     const bytes = value === null ? 0 : utf8ByteLength(value);
     if (bytes > maxReadCacheValueBytes) return;
     while (
@@ -217,6 +228,7 @@ export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): Hot
     const deletes: Array<string> = [];
     for (const [key, value] of deduped) {
       bumpKey(key);
+      cacheEvict(key);
       if (value === null) deletes.push(key);
       else upserts.push([key, value]);
     }
@@ -269,11 +281,13 @@ export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): Hot
     },
     setStringSync: (key, value) => {
       bumpKey(key);
+      cacheEvict(key);
       database.runSync(upsertSql, key, value, Date.now());
       cacheSet(key, value);
     },
     deleteKeySync: (key) => {
       bumpKey(key);
+      cacheEvict(key);
       database.runSync("DELETE FROM hot_shell_kv WHERE key = ?", key);
       cacheSet(key, null);
     },
@@ -309,6 +323,7 @@ export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): Hot
             }
             const now = Date.now();
             for (let i = 0; i < upserts.length; i += maxUpsertsPerStatement) {
+              if (cacheEpoch !== startEpoch) return;
               const chunk = upserts.slice(i, i + maxUpsertsPerStatement);
               const placeholders = chunk.map(() => "(?, ?, ?)").join(", ");
               const params: Array<string | number> = [];
@@ -324,15 +339,15 @@ export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): Hot
                    updated_at = excluded.updated_at`,
                 ...params,
               );
-              if (cacheEpoch === startEpoch) {
-                for (const [key, value] of chunk) {
-                  if (keyVersion.get(key) === expectedVersions.get(key)) {
-                    cacheSet(key, value);
-                  }
+              if (cacheEpoch !== startEpoch) return;
+              for (const [key, value] of chunk) {
+                if (keyVersion.get(key) === expectedVersions.get(key)) {
+                  cacheSet(key, value);
                 }
               }
             }
             for (let i = 0; i < deletes.length; i += maxDeletesPerStatement) {
+              if (cacheEpoch !== startEpoch) return;
               const chunk = deletes.slice(i, i + maxDeletesPerStatement);
               const placeholders = chunk.map(() => "?").join(", ");
               await runAsync.call(
@@ -340,11 +355,10 @@ export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): Hot
                 `DELETE FROM hot_shell_kv WHERE key IN (${placeholders})`,
                 ...chunk,
               );
-              if (cacheEpoch === startEpoch) {
-                for (const key of chunk) {
-                  if (keyVersion.get(key) === expectedVersions.get(key)) {
-                    cacheSet(key, null);
-                  }
+              if (cacheEpoch !== startEpoch) return;
+              for (const key of chunk) {
+                if (keyVersion.get(key) === expectedVersions.get(key)) {
+                  cacheSet(key, null);
                 }
               }
             }

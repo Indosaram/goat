@@ -160,8 +160,8 @@ export function startMobileNotificationDismissSync(
       const feed = registry.get(serverEnvironment.decisionFeed(envId));
       const feedLoaded = isFeedComplete(feed);
       if (!feedLoaded) allConnectedFeedsLoaded = false;
-      const shellState = registry.get(environmentShell.stateValueAtom(envId));
-      const shellsLoaded = shellState.status === "live";
+      const shellStatus = registry.get(environmentShell.statusAtom(envId));
+      const shellsLoaded = shellStatus === "live";
       const openState =
         feed !== null
           ? collectFeedOpenState(feed)
@@ -313,15 +313,38 @@ export function startMobileNotificationDismissSync(
     { immediate: true },
   );
 
-  // Track feed identity/completeness and shell readiness ONLY for connected environments
-  // (bounded by MAX_ACTIVE_MOBILE_SOCKETS), without mounting per-env watchers on sleeping peers.
+  // Track feed identity/completeness and shell status ONLY for connected environments
+  // (bounded by MAX_ACTIVE_MOBILE_SOCKETS), preserving array identity when unchanged so
+  // streaming shell updates do not trigger redundant 250 ms invalidation/rescan churn.
+  type ConnectedInputTuple = {
+    readonly envId: EnvironmentId;
+    readonly feed: DecisionFeed | null;
+    readonly shellStatus: string;
+  };
+  let prevConnectedInputs: ReadonlyArray<ConnectedInputTuple> = [];
   const connectedAuthoritativeInputsAtom = Atom.make((get) => {
     const connectedIds = get(connectedEnvironmentIdsAtom);
-    return connectedIds.map((envId) => ({
+    const next: Array<ConnectedInputTuple> = connectedIds.map((envId) => ({
       envId,
       feed: get(serverEnvironment.decisionFeed(envId)),
-      shellStatus: get(environmentShell.stateValueAtom(envId)).status,
+      shellStatus: get(environmentShell.statusAtom(envId)),
     }));
+    if (
+      next.length === prevConnectedInputs.length &&
+      next.every((entry, index) => {
+        const prev = prevConnectedInputs[index];
+        return (
+          prev !== undefined &&
+          prev.envId === entry.envId &&
+          prev.feed === entry.feed &&
+          prev.shellStatus === entry.shellStatus
+        );
+      })
+    ) {
+      return prevConnectedInputs;
+    }
+    prevConnectedInputs = next;
+    return next;
   });
   const unsubscribeConnected = registry.subscribe(
     connectedAuthoritativeInputsAtom,

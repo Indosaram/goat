@@ -13,22 +13,29 @@ const catalogAtom = Atom.make<{
 });
 const connectedIdsAtom = Atom.make<ReadonlyArray<EnvironmentId>>([envA]);
 const feedAtom = Atom.make<DecisionFeed | null>(null);
-const shellStateAtom = Atom.make<{ readonly status: "synchronizing" | "live" }>({
-  status: "synchronizing",
-});
+const shellStatusAtom = Atom.make<"synchronizing" | "live">("synchronizing");
 const summaryAtom = Atom.make<{ readonly count: number }>({ count: 1 });
 const quietShellsAtom = Atom.make<ReadonlyArray<unknown>>([]);
 
 const mockNotifications = vi.hoisted(() => {
+  let receivedListener: ((notification: unknown) => void) | null = null;
   const getPresentedNotificationsAsync = vi.fn<() => Promise<ReadonlyArray<unknown>>>(async () => []);
   const dismissNotificationAsync = vi.fn<(id: string) => Promise<void>>(async () => {});
   const setBadgeCountAsync = vi.fn<(count: number) => Promise<boolean>>(async () => true);
-  const addNotificationReceivedListener = vi.fn(() => ({ remove: vi.fn() }));
+  const addNotificationReceivedListener = vi.fn((cb: (notification: unknown) => void) => {
+    receivedListener = cb;
+    return {
+      remove: vi.fn(() => {
+        if (receivedListener === cb) receivedListener = null;
+      }),
+    };
+  });
   return {
     getPresentedNotificationsAsync,
     dismissNotificationAsync,
     setBadgeCountAsync,
     addNotificationReceivedListener,
+    emitReceived: (notification: unknown) => receivedListener?.(notification),
   };
 });
 
@@ -75,7 +82,7 @@ vi.mock("../../state/server", () => ({
 
 vi.mock("../../state/shell", () => ({
   environmentShell: {
-    stateValueAtom: () => shellStateAtom,
+    statusAtom: () => shellStatusAtom,
   },
 }));
 
@@ -128,7 +135,7 @@ describe("startMobileNotificationDismissSync", () => {
     });
     registry.set(connectedIdsAtom, [envA]);
     registry.set(feedAtom, makeAskFeed("req-A"));
-    registry.set(shellStateAtom, { status: "live" });
+    registry.set(shellStatusAtom, "live");
     registry.set(summaryAtom, { count: 1 });
     registry.set(quietShellsAtom, []);
 
@@ -199,7 +206,7 @@ describe("startMobileNotificationDismissSync", () => {
     });
     registry.set(connectedIdsAtom, [envA]);
     registry.set(feedAtom, null);
-    registry.set(shellStateAtom, { status: "synchronizing" });
+    registry.set(shellStatusAtom, "synchronizing");
     registry.set(summaryAtom, { count: 0 });
     registry.set(quietShellsAtom, []);
 
@@ -237,9 +244,81 @@ describe("startMobileNotificationDismissSync", () => {
       expect(mockNotifications.dismissNotificationAsync).toHaveBeenCalledWith("stale-ask-1");
 
       // Shell transitions synchronizing -> live without summary change -> schedules another sync.
-      registry.set(shellStateAtom, { status: "live" });
+      registry.set(shellStatusAtom, "live");
       await vi.advanceTimersByTimeAsync(250);
       expect(mockNotifications.getPresentedNotificationsAsync).toHaveBeenCalledTimes(3);
+    } finally {
+      stop();
+    }
+  });
+
+  it("marks authoritative state dirty synchronously so a silent dismiss push during the 250 ms coalesce window retains a newly opened request B", async () => {
+    const registry = AtomRegistry.make();
+    registry.set(catalogAtom, {
+      isReady: true,
+      entries: new Map([[envA, { environmentId: envA }]]),
+    });
+    registry.set(connectedIdsAtom, [envA]);
+    registry.set(feedAtom, makeAskFeed("req-A"));
+    registry.set(shellStatusAtom, "live");
+    registry.set(summaryAtom, { count: 1 });
+    registry.set(quietShellsAtom, []);
+
+    const presentedForB = [
+      {
+        request: {
+          identifier: "notif-B",
+          content: {
+            data: {
+              environmentId: envA,
+              threadId: "thr-1",
+              requestId: "req-B",
+              kind: "approval",
+            },
+          },
+        },
+      },
+    ];
+    mockNotifications.getPresentedNotificationsAsync.mockResolvedValue(presentedForB);
+
+    const stop = startMobileNotificationDismissSync(registry, () => ({
+      threadOnScreen: null,
+      onInboxScreen: false,
+    }));
+
+    try {
+      // Establish initial authoritative snapshot with req-A.
+      await vi.advanceTimersByTimeAsync(250);
+      mockNotifications.dismissNotificationAsync.mockClear();
+
+      // Replace req-A with req-B on the same thread (still inside the 250 ms coalesce window).
+      registry.set(feedAtom, makeAskFeed("req-B"));
+
+      // Immediately deliver a thread-wide silent dismiss push before the 250 ms coalesce timer fires.
+      mockNotifications.emitReceived({
+        request: {
+          identifier: "silent-dismiss-1",
+          content: {
+            data: {
+              type: "dismiss",
+              eventId: "ev-dismiss-1",
+              environmentId: envA,
+              threadId: "thr-1",
+              sequence: 5,
+            },
+          },
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Still-open notif-B MUST NOT be dismissed against stale req-A authoritative state.
+      expect(mockNotifications.dismissNotificationAsync).not.toHaveBeenCalled();
+
+      // Once the 250 ms coalesce timer runs, fresh req-B state reconciles and retains notif-B.
+      await vi.advanceTimersByTimeAsync(250);
+      expect(mockNotifications.dismissNotificationAsync).not.toHaveBeenCalled();
     } finally {
       stop();
     }
