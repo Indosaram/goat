@@ -17,6 +17,7 @@ import { useClient, useHostSelector, useThread, useThreadView } from "../../host
 import { threadKey } from "../../host/threadIdentity.ts";
 import { splitPaneOwnsFind, useThreadFindShortcut } from "../threadFindShortcut.ts";
 import { botChatRows } from "../../bot-home/botChatRows.ts";
+import { poolMainReaderFor, threadSendTarget, usePoolMain } from "../../bot-home/poolMainBot.ts";
 import { collapseV1CapabilityContextForDraft, cardActiveRun, expandV1CapabilityChipsForSend, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, ThreadComputerUseStrip, useComposerAttachmentUploads, useFollowUpBehavior, useThreadRightPanel, useV1ComposerTriggers, useV1ThreadComposerState, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, writePersistedLastUsedModel } from "../../surfaces.ts";
 import { ComposerPrimaryActionButton } from "../../composer/ComposerPrimaryActionButton.tsx";
 import { useComposerLiveAction } from "../../voice/useComposerLiveAction.ts";
@@ -69,6 +70,8 @@ import { usePreCompactForkControl, useQueueCasControl } from "../../composer/use
 import { isQueueRevisionMismatch } from "@goat2/client/queue-rpc";
 import { joinStartedThread, pendingTopSectionForStart } from "../../newThreadDraft.ts";
 import { NewThreadSectionSlot } from "../../sidebar/NewThreadSectionSlot.tsx";
+/** A non-bot thread watches no Hub roster (poolMainReaderFor gives it the inert reader). */
+const NO_POOL_CLIENT = {};
 /**
  * sideChatOf: the main thread when this column is drawn in its side chat tab (P3-T), where empty fills the timeline
  * area until the first message. A main thread's column takes "/side" (onSideCommand: false keeps the draft, as while
@@ -117,6 +120,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   const providerEntries = card?.machine ? threadMachineProviders.entries : !card && !openingThread && newTarget.machine ? newTarget.providers : localProviderEntries;
   const providersRefused = useProvidersRefused();
   const client = useClient();
+  // #6208: a bot conversation opened here sends under its Hub's fence, as Bot Home does (threadSendTarget). Only a bot
+  // card watches the Hub roster, here too because a popout has no Bot Home that already watches it.
+  usePoolMain(card?.kind === "bot" ? client : NO_POOL_CLIENT);
   const viewId = card ? threadKey(card.id, card.machine) : null;
   const thread = useThread(viewId);
   const view = useThreadView(viewId);
@@ -353,6 +359,14 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
   });
   const { effectiveCuaStop, handleStopComputerUse, handleResumeComputerUse, showCuaStrip, handleReturnToBot } = useThreadComputerUse({ card, viewId, client, snap, desktopCursor, dock, thread, run, setError, locale });
   const followUpBehavior = useFollowUpBehavior();
+  // Null while the Hub's current roster does not hold this bot conversation: say why, keep the text and read again.
+  const hubSendTarget = (target: ThreadCard) => {
+    const resolved = threadSendTarget(client, target);
+    if (resolved) return resolved;
+    setError(webT("composer.hubBotUnavailable", undefined, locale));
+    poolMainReaderFor(client).refresh();
+    return null;
+  };
   const sendVisualFollowUp = useStableCallback(({ prompt }: { readonly prompt: string }) => {
     const text = prompt.trim();
     if (!text || !card || fenced) return;
@@ -360,11 +374,12 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
       setComposerDraftFromTimeline(text);
       return;
     }
-    client.sendMessage(
-      { threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) },
-      text,
-      followUpModeOf(card, { followUpBehavior, running }),
-    );
+    const target = hubSendTarget(card);
+    if (!target) {
+      setComposerDraftFromTimeline(text);
+      return;
+    }
+    client.sendMessage(target, text, followUpModeOf(card, { followUpBehavior, running }));
   });
   const remoteThreadContextSupported = useRemoteThreadContextSupported(client);
   // A follow-up to an open thread, from this composer or from its side chat's Send to main thread: while a model change
@@ -382,11 +397,15 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     // Lane C C5-3: the host takes nothing for a fenced thread; the text stays in the composer.
     if (target.fenced !== undefined && target.fenced !== null) { setError(FENCED_TEXT); return false; }
     if (modelChangePending(target.id)) return false;
+    // #6208: checked before an open approval is declined, and again after (the Hub can change meanwhile).
+    if (!hubSendTarget(target)) return false;
     if (!(await dock.beforeSend(text))) return false;
     if (modelChangePending(target.id)) return false;
+    const sendTarget = hubSendTarget(target);
+    if (!sendTarget) return false;
     setError(null);
     client.sendMessage(
-      { threadId: target.id, ...(target.machine ? { machine: target.machine } : {}) },
+      sendTarget,
       text,
       followUpModeOf(target, {
         followUpBehavior,
@@ -653,7 +672,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     : dock.active !== null ? webT("context.answerRequest", undefined, locale)
     : fenced || prepFailed ? webT("context.cannotAccept", undefined, locale)
     : null;
-  const compaction = useManualCompaction({ threadId: card?.id ?? null, machine: card?.machine ?? null, provider: engineProvider, disabledReason: compactDisabledReason });
+  // /compact is a send too: a Hub bot conversation's goes out under the same fence (#6208).
+  const compactTarget = card ? threadSendTarget(client, card) : null;
+  const compaction = useManualCompaction({ threadId: card?.id ?? null, machine: card?.machine ?? null, ...(compactTarget ? { target: compactTarget } : {}), canSend: () => !card || hubSendTarget(card) !== null, provider: engineProvider, disabledReason: compactDisabledReason });
   const handleClearSession = async () => {
     if (!card || fenced) return;
     const res = await run({

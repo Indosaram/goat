@@ -241,6 +241,28 @@ export function botSendTarget(bot: BotRowData): OutboxTarget {
     ...(bot.expectedPoolOwner ? { expectedPoolOwner: bot.expectedPoolOwner } : {}) };
 }
 
+/** #6208: where a message typed in a thread view (Threads, a popout, the Changes panel) goes. A Hub's bot conversation
+ * (a main or member bot's session or one of its chat tabs, as the host's BotProfile::owns_chat counts them) carries the
+ * fence Bot Home sends with, read from the current verified roster. Null while that roster does not hold the
+ * conversation on that machine (the Hub moved, its roster changed, or this is another machine's copy): every machine
+ * under a Hub refuses an unfenced bot send (send_owner.rs), so the text stays here instead. While the roster is still
+ * being read the bot id rides along and the client's Hub gate (HostStatusFeed.checkPoolTarget) refuses the send unless
+ * this host has no Hub. */
+export function threadSendTarget(client: Partial<PoolClient>, card: Pick<ThreadCard, "id" | "kind" | "botId" | "machine">): OutboxTarget | null {
+  const target: OutboxTarget = { threadId: card.id, ...(card.machine ? { machine: card.machine } : {}) };
+  if (card.kind !== "bot" || !card.botId) return target;
+  const pool = poolMainReaderFor(client).snapshot();
+  if (pool === null) return target;
+  if (pool === "waiting") return { ...target, botId: card.botId };
+  // A Pool route without an owner (an older Hub) has no fence to carry.
+  if (!pool.fence) return target;
+  const onHub = card.machine?.nodeId === (pool.local ? undefined : pool.machine.nodeId);
+  const profile = onHub ? [pool.profile, ...(pool.members ?? [])].find((p) => p.botId === card.botId) : undefined;
+  const owns = profile !== undefined && (profile.sessionThreadId === card.id ||
+    (profile.chatTabs ?? []).some((tab) => tab.threadId === card.id));
+  return owns ? { ...target, botId: card.botId, expectedPoolOwner: pool.fence } : null;
+}
+
 export function botCanSend(client: HostClient, bot: BotRowData): boolean {
   const snapshot = readers.get(client)?.snapshot();
   if (!bot.poolKey) return snapshot == null && (!bot.poolProfile || Boolean(bot.card && bot.threadId));
