@@ -254,6 +254,16 @@ pub(crate) fn model_accepts_audio(model: Option<(&str, Option<&str>)>) -> bool {
     model_accepts_video(model)
 }
 
+const ANTIGRAVITY_NATIVE_AUDIO_MIME_TYPES: [&str; 7] = [
+    "audio/wav",
+    "audio/mpeg",
+    "audio/mp4",
+    "audio/webm",
+    "audio/ogg",
+    "audio/flac",
+    "audio/aac",
+];
+
 pub(crate) fn audio_input_capabilities(
     prompt_audio: bool,
     model: Option<(&str, Option<&str>)>,
@@ -261,17 +271,9 @@ pub(crate) fn audio_input_capabilities(
     (prompt_audio && model_accepts_audio(model)).then(|| goat2_contracts::AudioInputCapabilities {
         max_bytes: ANTIGRAVITY_MAX_AUDIO_ATTACHMENT_BYTES,
         max_total_bytes: ANTIGRAVITY_MAX_TOTAL_INLINE_MEDIA_BYTES,
-        mime_types: [
-            "audio/wav",
-            "audio/mpeg",
-            "audio/mp4",
-            "audio/webm",
-            "audio/ogg",
-            "audio/flac",
-            "audio/aac",
-        ]
-        .map(str::to_owned)
-        .into(),
+        mime_types: ANTIGRAVITY_NATIVE_AUDIO_MIME_TYPES
+            .map(str::to_owned)
+            .into(),
     })
 }
 
@@ -331,7 +333,9 @@ pub fn attachment_blocks(
                     } else {
                         continue;
                     }
-                } else if let Some(audio) = canonical_audio_mime(&mime, name, true) {
+                } else if let Some(audio) = canonical_audio_mime(&mime, name, true)
+                    .filter(|m| ANTIGRAVITY_NATIVE_AUDIO_MIME_TYPES.contains(m))
+                {
                     if !audio_ok {
                         continue;
                     }

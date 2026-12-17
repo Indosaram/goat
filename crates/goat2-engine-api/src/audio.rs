@@ -14,6 +14,7 @@ pub fn canonical_audio_mime(
         "audio/ogg" | "audio/opus" => "audio/ogg",
         "audio/flac" | "audio/x-flac" => "audio/flac",
         "audio/aac" | "audio/x-aac" => "audio/aac",
+        "audio/aiff" | "audio/x-aiff" => "audio/aiff",
         "" | "application/octet-stream" | "binary/octet-stream" | "application/unknown"
             if allow_generic_ext_fallback =>
         {
@@ -31,6 +32,7 @@ pub fn canonical_audio_mime(
                 "ogg" | "oga" | "opus" => "audio/ogg",
                 "flac" => "audio/flac",
                 "aac" => "audio/aac",
+                "aiff" | "aif" => "audio/aiff",
                 _ => return None,
             }
         }
@@ -69,6 +71,7 @@ pub fn is_valid_audio_header(canonical_mime: &str, prefix: &[u8]) -> bool {
                 || matches!(p, [0xff, b, ..] if b & 0xf6 == 0xf0)
                 || is_bmff(p)
         }
+        "audio/aiff" => p.starts_with(b"FORM") && matches!(p.get(8..12), Some(b"AIFF" | b"AIFC")),
         _ => false,
     }
 }
@@ -125,6 +128,7 @@ mod tests {
             ("ogg opus", "ogg oga opus", "audio/ogg"),
             ("flac x-flac", "flac", "audio/flac"),
             ("aac x-aac", "aac", "audio/aac"),
+            ("aiff x-aiff", "aiff aif", "audio/aiff"),
         ] {
             for alias in aliases.split_whitespace() {
                 assert_eq!(
@@ -169,6 +173,8 @@ mod tests {
             ("audio/aac", b"ADIF"),
             ("audio/aac", b"\xff\xf1"),
             ("audio/aac", b"\0\0\0\x10ftyp"),
+            ("audio/aiff", b"FORM1234AIFF"),
+            ("audio/aiff", b"FORM1234AIFC"),
         ] {
             assert!(is_valid_audio_header(mime, header), "{mime}");
             for bad in [b"plain text", &header[..header.len() - 1], b""] {

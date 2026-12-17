@@ -196,10 +196,26 @@ fn commands_split_skills_and_dedupe() {
         None,
     );
     assert!(snapshot.models.iter().any(|m| m.is_custom));
+    assert!(snapshot.models.iter().any(|m| !m.is_custom));
+    let expected_mimes: Vec<String> = [
+        "audio/wav",
+        "audio/mpeg",
+        "audio/mp4",
+        "audio/webm",
+        "audio/ogg",
+        "audio/flac",
+        "audio/aac",
+        "audio/aiff",
+    ]
+    .map(str::to_owned)
+    .into();
     for model in &snapshot.models {
         let caps = model.capabilities.as_ref().unwrap();
         assert_eq!(caps.input_modalities.as_ref().unwrap().audio, Some(true));
-        assert_eq!(caps.audio_input.as_ref().unwrap().mime_types.len(), 7);
+        assert_eq!(
+            caps.audio_input.as_ref().unwrap().mime_types,
+            expected_mimes
+        );
     }
     assert_eq!(snapshot.slash_commands, Some(wire_commands));
     assert_eq!(snapshot.skills, Some(wire_skills));
