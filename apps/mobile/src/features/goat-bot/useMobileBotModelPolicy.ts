@@ -17,10 +17,13 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import * as SubscriptionRef from "effect/SubscriptionRef";
-import { useEffect, useState } from "react";
+import { RegistryContext } from "@effect/atom-react";
+import { useContext, useEffect, useState } from "react";
 
 import { connectionAtomRuntime } from "../../connection/runtime";
+import { mobileThreadBotChat } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { captureThreadPoolOwner } from "./mobilePoolOwner";
 
 type DynamicClient = Record<string, ((payload?: unknown) => Effect.Effect<unknown, unknown>) | undefined>;
 
@@ -56,6 +59,7 @@ export interface MobileBotModelPolicy {
 /** The policy facts of one bot thread, kept current while mounted, and the dock's two commands. */
 export function useMobileBotModelPolicy(environmentId: EnvironmentId | null, threadId: string | null): MobileBotModelPolicy {
   const call = useAtomCommand(callGoat2BotModelPolicyCommand, { reportFailure: false });
+  const registry = useContext(RegistryContext);
   const [supported, setSupported] = useState<boolean | null>(null);
   const [watched, setWatched] = useState<{ readonly key: string; readonly facts: PolicyThreadFacts } | null>(null);
   const key = environmentId !== null && threadId !== null ? environmentId + "\u0000" + threadId : null;
@@ -90,7 +94,10 @@ export function useMobileBotModelPolicy(environmentId: EnvironmentId | null, thr
   }, [call, environmentId, threadId, key]);
   const replyOverride = async (input: Goat2ReplyOverrideInput) => {
     if (environmentId === null) return UNREACHABLE;
-    const r = await call({ environmentId, input: { method: GOAT2_BOT_MODEL_POLICY_METHODS.replyOverride, payload: input } });
+    const botChat = mobileThreadBotChat(registry, environmentId, input.threadId, captureThreadPoolOwner(environmentId));
+    const r = await call({ environmentId, input: {
+      method: GOAT2_BOT_MODEL_POLICY_METHODS.replyOverride, payload: { ...input, botChat },
+    } });
     return AsyncResult.isSuccess(r) ? asResult(r.value) : UNREACHABLE;
   };
   const resend = async (thread: string, requestId: string) => {

@@ -17,7 +17,10 @@ import {
   type PolicyThreadFacts,
 } from "@goat2/contracts-rs";
 import * as Effect from "effect/Effect";
-import { applyGoat2BotChanged, getGoat2CachedBots } from "./botMethods.ts";
+import { BOT_CHAT_UNAVAILABLE } from "../goatBot/availability.ts";
+import type { BotChatFence, BotChatTarget } from "../operations/commands.ts";
+import { applyGoat2BotChanged, getGoat2CachedBots, sameOwner, verifiedBotChatOwner } from "./botMethods.ts";
+import { wireThread } from "./remoteThreadIdentity.ts";
 import type { CommandBody } from "./frames.ts";
 import type { Goat2Wire } from "./threadRegistry.ts";
 import { GOAT2_BOT_MODEL_POLICY_METHODS, type Goat2BotBackups, type Goat2PolicyCommandResult, type Goat2ReplyOverrideInput } from "@goat2/client/bot-model-policy";
@@ -99,8 +102,12 @@ const NOT_SUPPORTED: Goat2PolicyCommandResult = {
   unavailable: null,
 };
 
-const attemptRegistries = new WeakMap<object, Map<string, ModelSelection>>();
-function attemptsFor(wire: Goat2Wire): Map<string, ModelSelection> {
+interface OverrideAttempt {
+  readonly selection: ModelSelection;
+  readonly owner: BotChatFence["expectedPoolOwner"] | undefined;
+}
+const attemptRegistries = new WeakMap<object, Map<string, OverrideAttempt>>();
+function attemptsFor(wire: Goat2Wire): Map<string, OverrideAttempt> {
   let attempts = attemptRegistries.get(wire);
   if (!attempts) {
     attempts = new Map();
@@ -111,7 +118,7 @@ function attemptsFor(wire: Goat2Wire): Map<string, ModelSelection> {
 
 /** The model the first one-reply attempt under this key used, while this session lives; null before any attempt. */
 export function goat2ReplyOverrideAttempt(wire: Goat2Wire, clientRequestId: string): ModelSelection | null {
-  return attemptRegistries.get(wire)?.get(clientRequestId) ?? null;
+  return attemptRegistries.get(wire)?.get(clientRequestId)?.selection ?? null;
 }
 
 const UNKNOWN: Goat2PolicyCommandResult = {
@@ -135,7 +142,7 @@ function run(wire: Goat2Wire, body: CommandBody, clientRequestId?: string): Effe
  * the dock) in place, and a retry with the same clientRequestId is deduplicated by the host, never sent twice. The new
  * input waits behind the hold until the Drop lands, so the reply still runs once, on the override model.
  */
-export function sendGoat2ReplyOverride(wire: Goat2Wire, input: Goat2ReplyOverrideInput): Effect.Effect<Goat2PolicyCommandResult> {
+export function sendGoat2ReplyOverride(wire: Goat2Wire, input: Goat2ReplyOverrideInput & BotChatTarget): Effect.Effect<Goat2PolicyCommandResult> {
   return Effect.gen(function* () {
     if (!(yield* goat2BotModelPolicySupported(wire))) return NOT_SUPPORTED;
     const override = replyModelOverride(input.selection, input.threadProvider);
@@ -143,18 +150,24 @@ export function sendGoat2ReplyOverride(wire: Goat2Wire, input: Goat2ReplyOverrid
     // One attempt per refused reply: a retry must repeat the first attempt's model (the host deduplicates the same key
     // and refuses another payload under it as idempotency_conflict), so the held text is never queued twice.
     const attempts = attemptsFor(wire);
+    const owner = yield* verifiedBotChatOwner(wire, input.botChat);
     const first = attempts.get(input.clientRequestId);
-    if (first && !sameSelection(first, input.selection)) {
-      return { ok: false, message: "This reply was already sent on " + first.model + ". Try again with that model.", unavailable: null };
+    if (first && !sameSelection(first.selection, input.selection)) {
+      return { ok: false, message: "This reply was already sent on " + first.selection.model + ". Try again with that model.", unavailable: null };
     }
-    attempts.set(input.clientRequestId, input.selection);
+    if (owner === null || (first && !sameOwner(first.owner, owner))) {
+      return { ok: false, message: BOT_CHAT_UNAVAILABLE, unavailable: null };
+    }
+    attempts.set(input.clientRequestId, { selection: input.selection, owner });
+    const target = owner ? wireThread(input.threadId, wire) : { threadId: input.threadId };
     const sent = yield* run(
       wire,
-      { type: "send_input", threadId: input.threadId, text: input.text, mode: "followup", ...modelOverrideFields(true, override) } as CommandBody,
+      { type: "send_input", ...target, text: input.text, mode: "followup",
+        ...(owner ? { expectedPoolOwner: owner } : {}), ...modelOverrideFields(true, override) } as CommandBody,
       input.clientRequestId,
     );
     if (!sent.ok || !input.requestId) return sent;
-    return yield* run(wire, { type: "resolve_request", threadId: input.threadId, requestId: input.requestId, outcome: "dropped" } as CommandBody);
+    return yield* run(wire, { type: "resolve_request", ...target, requestId: input.requestId, outcome: "dropped" } as CommandBody);
   });
 }
 

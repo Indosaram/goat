@@ -1,3 +1,4 @@
+import { captureThreadPoolOwner } from "./mobilePoolReadings";
 import { appAtomRegistry } from "./atom-registry";
 import { createThreadOutboxManager } from "./thread-outbox-manager";
 import type { QueuedThreadMessage } from "./thread-outbox-model";
@@ -16,7 +17,11 @@ export async function flushThreadOutbox(): Promise<void> {
 }
 
 export function enqueueThreadOutboxMessage(message: QueuedThreadMessage): Promise<void> {
-  return threadOutboxManager.enqueue(message);
+  // Hydration and MCP can queue without a shell. Save the computer's reading now and
+  // leave classification to delivery. The composer already captured its reading at tap.
+  if (message.creation || "poolOwnerAtEnqueue" in message) return threadOutboxManager.enqueue(message);
+  const owner = captureThreadPoolOwner(message.environmentId);
+  return threadOutboxManager.enqueue(owner === undefined ? message : { ...message, poolOwnerAtEnqueue: owner });
 }
 
 export function confirmThreadOutboxMessageQueued(message: QueuedThreadMessage): Promise<boolean> {

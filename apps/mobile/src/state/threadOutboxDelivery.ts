@@ -33,6 +33,7 @@ import {
   type EnvironmentThreadShell,
 } from "@goat2/client-runtime/state/shell";
 import { threadFamilyRead, type ThreadFamilyRead } from "@goat2/client-runtime/state/threads";
+import { BOT_CHAT_UNAVAILABLE } from "@goat2/client-runtime/goatBot";
 import { deriveThreadTitleSeed } from "@goat2/client-runtime/operations";
 import {
   AuthOrchestrationOperateScope,
@@ -360,11 +361,15 @@ export function createThreadOutboxDelivery(): {
       settings,
       currentConfig.providers,
     );
+    const chat = queuedMessage.botSession || thread.source?.botSession
+      ? { queuedBotChat: { owner: queuedMessage.poolOwnerAtEnqueue } }
+      : {};
     if (queuedMessage.compactBeforeSend === true) {
       if (!hasAccess()) return true;
       markSending(queuedMessage);
       const compactionResult = await runDeliveryCommand(threadEnvironment.startTurn, {
         environmentId: queuedMessage.environmentId,
+        ...chat,
         input: {
           commandId: settingsCommandId(queuedMessage, "compact"),
           creationSource: "mobile",
@@ -406,6 +411,7 @@ export function createThreadOutboxDelivery(): {
     markSending(queuedMessage);
     const deliveryResult = await runDeliveryCommand(threadEnvironment.startTurn, {
       environmentId: queuedMessage.environmentId,
+      ...chat,
       input: {
         commandId: queuedMessage.commandId,
         creationSource: "mobile",
@@ -967,6 +973,9 @@ export function createThreadOutboxDelivery(): {
           if (liveDeliveryAction !== "send") {
             return true;
           }
+        }
+        if (deliveryAction === "remove" && nextQueuedMessage.botSession) {
+          return restoreQueuedMessage(nextQueuedMessage, BOT_CHAT_UNAVAILABLE);
         }
         return deliveryAction === "remove"
           ? creation !== undefined

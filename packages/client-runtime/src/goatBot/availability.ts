@@ -13,6 +13,9 @@ import {
   type GoatBotHomeTarget,
 } from "./home.ts";
 
+export const BOT_CHAT_UNAVAILABLE =
+  "The Hub or its bot list changed or is unavailable. Reopen the chat before sending.";
+
 /** One machine as GOAT Bot sees it. */
 export interface GoatBotEnvironmentInput {
   readonly environmentId: EnvironmentId;

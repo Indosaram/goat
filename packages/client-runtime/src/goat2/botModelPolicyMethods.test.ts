@@ -54,6 +54,45 @@ describe("goat2 bot model policy methods (S5c-C2)", () => {
     expect(h.sent.some((f) => f.type === "update_bot" || f.type === "change_thread")).toBe(false);
   });
 
+  it("fences a relayed override and never changes its owner on retry", async () => {
+    const h = host(true, frame => frame.type === "list_bots"
+      ? { type: "command_result", ok: true, value: { bots: [{
+          botId: "mapped", role: "main", name: "Hub", purpose: "", sessionThreadId: "home",
+          face: { shape: "circle", color: "gray", goat: true }, defaultModelSelection: SEL,
+        }] } }
+      : { type: "command_result", ok: true });
+    const expectedPoolOwner = { clusterId: "cluster", nodeId: "hub", generation: "1", rosterRevision: "3" };
+    await run(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(h.socket);
+      yield* wire.hello;
+      const input = { threadId: "goat2-remote:hub:home", text: "again", selection: SEL, threadProvider: "codex",
+        clientRequestId: "ov-hub", requestId: "hold" };
+      const send = (generation: string) => sendGoat2ReplyOverride(wire, {
+        ...input, botChat: { expectedPoolOwner: { ...expectedPoolOwner, generation },
+          accepts: bots => bots.some(bot => bot.sessionThreadId === input.threadId) },
+      });
+      expect((yield* send("1")).ok).toBe(true);
+      expect((yield* send("2")).ok).toBe(false);
+    }));
+    expect(h.sent.filter(f => f.type === "send_input" || f.type === "resolve_request")).toMatchObject([
+      { type: "send_input", threadId: "home", machine: { nodeId: "hub" }, expectedPoolOwner },
+      { type: "resolve_request", threadId: "home", machine: { nodeId: "hub" }, outcome: "dropped" },
+    ]);
+  });
+
+  it("keeps a held reply when the Hub route is unavailable", async () => {
+    const h = host(true);
+    const result = await run(Effect.gen(function* () {
+      const wire = yield* makeGoat2Wire(h.socket);
+      yield* wire.hello;
+      const input = { threadId: "chat", text: "again", selection: SEL, threadProvider: "codex",
+        clientRequestId: "ov-hub", requestId: "hold", botChat: null };
+      return yield* sendGoat2ReplyOverride(wire, input);
+    }));
+    expect(result.ok).toBe(false);
+    expect(h.sent.filter(f => f.type === "send_input" || f.type === "resolve_request")).toEqual([]);
+  });
+
   it("keeps the host's ModelUnavailable when the override itself is refused", async () => {
     const h = host(true, (frame) => frame.type === "send_input"
       ? { type: "command_result", ok: false, error: { code: "unavailable", reason: "not_available", message: "gpt-5-mini is not available", retryable: false, details: { reason: "model_unavailable", selection: SEL } } }

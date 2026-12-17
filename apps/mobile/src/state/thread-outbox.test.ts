@@ -113,6 +113,19 @@ function queuedMessage(input: {
 }
 
 describe("thread outbox", () => {
+  it("preserves the captured Hub owner and an unavailable Hub through storage", () => {
+    for (const poolOwnerAtEnqueue of [
+      { clusterId: "pool", nodeId: "hub", generation: "7", rosterRevision: "11" },
+      null,
+    ]) {
+      const message = {
+        ...queuedMessage({ messageId: "bot", createdAt: "2026-09-06T12:00:00.000Z" }),
+        poolOwnerAtEnqueue,
+      };
+      expect(decodeQueuedThreadMessage(encodeQueuedThreadMessage(message))).toEqual(message);
+    }
+  });
+
   it("retains structured context through a persisted offline queue round trip", () => {
     const message: QueuedThreadMessage = {
       ...queuedMessage({ messageId: "context-message", createdAt: "2026-09-06T12:00:00.000Z" }),

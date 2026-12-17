@@ -25,6 +25,7 @@ import {
 } from "@goat2/contracts";
 import * as Schema from "effect/Schema";
 
+import type { ExpectedPoolOwner } from "./mobilePoolReadings";
 import { DraftComposerAttachmentSchema } from "../lib/composer-image-schema";
 import { withImplicitFastModeSelection } from "../lib/providerOptions";
 import type { ComposerDispatchMode } from "@goat2/client-runtime/state/composer-dispatch";
@@ -71,6 +72,10 @@ export const QueuedThreadMessageSchema = Schema.Struct({
   modelSelection: Schema.optional(ModelSelection),
   dispatchMode: Schema.optional(Schema.Literals(["auto", "queue", "steer", "restart"])),
   compactBeforeSend: Schema.optional(Schema.Boolean),
+  botSession: Schema.optional(Schema.Boolean),
+  poolOwnerAtEnqueue: Schema.optional(Schema.NullOr(Schema.Struct({
+    clusterId: Schema.String, nodeId: Schema.String, generation: Schema.String, rosterRevision: Schema.String,
+  }))),
   runtimeMode: Schema.optional(RuntimeMode),
   interactionMode: Schema.optional(ProviderInteractionMode),
   creation: Schema.optional(QueuedThreadCreationSchema),
@@ -107,6 +112,9 @@ export interface QueuedThreadMessage {
   /** Captured at enqueue because draining may occur long after the tap. */
   readonly dispatchMode?: ComposerDispatchMode;
   readonly compactBeforeSend?: boolean;
+  readonly botSession?: boolean;
+  /** Only bot cards use this snapshot. null means the Hub was unavailable at submission. */
+  readonly poolOwnerAtEnqueue?: ExpectedPoolOwner | null | undefined;
   readonly creation?: QueuedThreadCreation;
   readonly outboxState?: ThreadOutboxItemState;
   readonly conflict?: ThreadOutboxConflict;
