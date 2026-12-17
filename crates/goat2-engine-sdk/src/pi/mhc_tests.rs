@@ -1,8 +1,7 @@
 //! The mhc launch profile: GOAT's MCP server and permissions reach mhc through its own flags, and
 //! the Pi and OmO launches stay as they were.
 use super::mhc::{
-    GOAT_TOOL_NOTE, append_system_prompt, mcp_config, merge_exclude_tools, permission_args,
-    reject_reserved_launch_args,
+    GOAT_TOOL_NOTE, mcp_config, merge_exclude_tools, permission_args, reject_reserved_launch_args,
 };
 use super::{PiFactory, PiProfile, resolve_launch_args};
 use crate::process::cli_path_fixture::CliPath;
@@ -20,11 +19,12 @@ use std::path::PathBuf;
 const GOAT_URL: &str = "http://127.0.0.1:9/mcp";
 const TOKEN: &str = "fixture-goat-token";
 
-/// Records its argv and the GOAT/SENPI variable names it was started with, notes a GOAT token in
+/// Records its argv (each argument NUL-terminated, since one such as the appended system prompt
+/// can span lines) and the GOAT/SENPI variable names it was started with, notes a GOAT token in
 /// its environment, then answers every RPC call (get_state with a session file).
 const RECORDING: &str = r#"#!/bin/sh
 if [ "$1" = --version ]; then echo 1.2.3; exit 0; fi
-for arg do printf '%s\n' "$arg" >> "$MARKER.argv"; done
+for arg do printf '%s\0' "$arg" >> "$MARKER.argv"; done
 env | cut -d= -f1 | grep -E '^(GOAT_|SENPI_RPC_HOST_(IDLE|EMPTY)_EXIT_MS$)' > "$MARKER.env"
 if env | grep -q -- 'fixture-goat-token'; then echo token-in-env >> "$MARKER"; fi
 while IFS= read -r line; do
@@ -110,7 +110,7 @@ async fn start(
 fn recorded_argv(path: &CliPath) -> Vec<String> {
     fs::read_to_string(path.root.join("marker.argv"))
         .unwrap()
-        .lines()
+        .split_terminator('\0')
         .map(str::to_owned)
         .collect()
 }
@@ -199,7 +199,7 @@ async fn mhc_full_access_argv_has_one_permission_preset_rule_and_exclusion() {
     let handle = start(&path, PiProfile::Mhc, |_| {}).await.unwrap();
     let argv = recorded_argv(&path);
     let config_path = value_after(&argv, "--mcp-config").to_owned();
-    let prompt = append_system_prompt(Some("fixture-instructions"));
+    let prompt = format!("fixture-instructions\n\n{GOAT_TOOL_NOTE}");
 
     assert_eq!(
         argv,
@@ -237,7 +237,7 @@ async fn mhc_instructions_name_goat_tools_by_their_mhc_names() {
         &[],
     );
 
-    assert!(prompt.starts_with("fixture-instructions\n\n"), "{prompt}");
+    assert_eq!(prompt, format!("fixture-instructions\n\n{GOAT_TOOL_NOTE}"));
     let direct = config["mcpServers"]["goat"]["directTools"]
         .as_array()
         .expect("GOAT directTools");
