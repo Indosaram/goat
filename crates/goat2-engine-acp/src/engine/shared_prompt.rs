@@ -2,6 +2,46 @@
 
 use super::*;
 
+fn read_inline_media(
+    attachment: &ChatAttachment,
+    path: Option<std::path::PathBuf>,
+    limit: u64,
+    audio: Option<&str>,
+) -> Result<(std::path::PathBuf, Vec<u8>), String> {
+    use std::io::Read as _;
+    let path = path.ok_or_else(|| format!("Invalid attachment id '{}'", attachment.id))?;
+    let unreadable = || format!("Failed to read attachment '{}'", attachment.id);
+    let meta = std::fs::metadata(&path).map_err(|_| unreadable())?;
+    let validate_size = |len: u64| {
+        if !meta.is_file() || len == 0 {
+            return Err(format!(
+                "Attachment '{}' is empty or unreadable.",
+                attachment.name
+            ));
+        }
+        if len > limit {
+            return Err(format!(
+                "Attachment '{}' exceeds the inline media size limit.",
+                attachment.name
+            ));
+        }
+        Ok(())
+    };
+    validate_size(meta.len())?;
+    let mut bytes = Vec::new();
+    std::fs::File::open(&path)
+        .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
+        .map_err(|_| unreadable())?;
+    validate_size(bytes.len() as u64)?;
+    if audio.is_some_and(|mime| !goat2_engine_api::audio::is_valid_audio_header(mime, &bytes)) {
+        return Err(format!(
+            "Attachment '{}' is not a valid audio file.",
+            attachment.name
+        ));
+    }
+    Ok((path, bytes))
+}
+
 impl Shared {
     /// The prompt's content blocks, and whether `preamble` went in front of them.
     pub(super) fn prompt_blocks(
@@ -166,9 +206,13 @@ impl Shared {
                         mime.as_str(),
                         "image/gif" | "image/jpeg" | "image/png" | "image/webp"
                     );
+                use goat2_engine_api::audio::canonical_audio_mime;
+                let declared = mime.starts_with("audio/");
+                let canonical = canonical_audio_mime(&mime, &attachment.name, !declared);
                 let is_audio = attachment.kind == ChatAttachmentType::File
                     && init.prompt_audio
-                    && mime.starts_with("audio/");
+                    && (declared || canonical.is_some());
+                let inferred = is_audio && !declared;
                 let is_pdf = attachment.kind == ChatAttachmentType::File
                     && init.prompt_embedded_context
                     && matches!(mime.as_str(), "application/pdf" | "application/x-pdf");
@@ -180,44 +224,19 @@ impl Shared {
                 } else {
                     MAX_MEDIA_BYTES
                 };
-                let path = resolve(attachment)
-                    .ok_or_else(|| format!("Invalid attachment id '{}'", attachment.id))?;
-                let meta = std::fs::metadata(&path)
-                    .map_err(|_| format!("Failed to read attachment '{}'", attachment.id))?;
-                if !meta.is_file() || meta.len() == 0 {
-                    return Err(format!(
-                        "Attachment '{}' is empty or unreadable.",
-                        attachment.name
-                    ));
-                }
-                if meta.len() > limit
-                    || inline_total.saturating_add(meta.len()) > MAX_TOTAL_INLINE_BYTES
-                {
-                    return Err(format!(
-                        "Attachment '{}' exceeds the inline media size limit.",
-                        attachment.name
-                    ));
-                }
-                use std::io::Read as _;
-                let mut bytes = Vec::new();
-                std::fs::File::open(&path)
-                    .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
-                    .map_err(|_| format!("Failed to read attachment '{}'", attachment.id))?;
+                let remaining = MAX_TOTAL_INLINE_BYTES.saturating_sub(inline_total);
+                let (path, bytes) = match read_inline_media(
+                    attachment,
+                    resolve(attachment),
+                    limit.min(remaining),
+                    canonical,
+                ) {
+                    Ok(media) => media,
+                    // Extension inference is opportunistic. These files were path-only before.
+                    Err(_) if inferred => continue,
+                    Err(reason) => return Err(reason),
+                };
                 let read_len = bytes.len() as u64;
-                if read_len == 0 {
-                    return Err(format!(
-                        "Attachment '{}' is empty or unreadable.",
-                        attachment.name
-                    ));
-                }
-                if read_len > limit
-                    || inline_total.saturating_add(read_len) > MAX_TOTAL_INLINE_BYTES
-                {
-                    return Err(format!(
-                        "Attachment '{}' exceeds the inline media size limit.",
-                        attachment.name
-                    ));
-                }
                 if is_pdf
                     && !bytes
                         .iter()
@@ -242,7 +261,7 @@ impl Shared {
                         serde_json::from_value::<ContentBlock>(json!({
                             "type": "audio",
                             "data": data,
-                            "mimeType": mime,
+                            "mimeType": canonical.unwrap_or(&mime),
                         }))
                         .map_err(|e| format!("Invalid attachment content: {e}"))?,
                     );

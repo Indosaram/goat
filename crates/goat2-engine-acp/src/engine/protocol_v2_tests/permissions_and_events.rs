@@ -704,6 +704,37 @@ fn generic_acp_rejects_oversized_empty_and_invalid_media_even_with_prompt_text()
         .0
     };
 
+    let clip = dir.path().join("input");
+    let render = |mime: &str| {
+        make_shared(clip.clone())
+            .prompt_blocks(&inputs_with("audio", "voice.wav", mime), None)
+            .map(|(blocks, _)| serde_json::to_value(blocks).unwrap())
+    };
+    std::fs::write(&clip, b"plain text").unwrap();
+    assert_eq!(
+        render("audio/wav").unwrap_err(),
+        "Attachment 'voice.wav' is not a valid audio file."
+    );
+    assert_eq!(
+        render(" Audio/Vendor ; codecs=x").unwrap()[1]["mimeType"],
+        "audio/vendor"
+    );
+    assert!(render("application/octet-stream").unwrap()[1].is_null());
+    std::fs::write(&clip, b"RIFF1234WAVE").unwrap();
+    for mime in ["audio/x-wav", "application/octet-stream"] {
+        let blocks = render(mime).unwrap();
+        assert_eq!(blocks[1]["type"], "audio");
+        assert_eq!(blocks[1]["mimeType"], "audio/wav");
+    }
+    for path in [&empty_audio, &huge_audio] {
+        let blocks = make_shared(path.clone())
+            .prompt_blocks(
+                &inputs_with("a", "voice.wav", "application/octet-stream"),
+                None,
+            )
+            .unwrap();
+        assert_eq!(blocks.0.len(), 1);
+    }
     let empty_err = make_shared(empty_audio)
         .prompt_blocks(&inputs_with("a-empty", "empty.wav", "audio/wav"), None)
         .expect_err("empty audio attachment must fail instead of silently dropping");

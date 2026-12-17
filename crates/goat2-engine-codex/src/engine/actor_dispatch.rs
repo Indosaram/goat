@@ -543,13 +543,14 @@ impl Actor {
             .is_persistence_resume()
             .then(|| self.goal_knowledge.subscribe());
         let selection = &dispatch.settings.model_selection;
-        let check = (selection.persistence_mode() == Some(true)).then(|| {
-            (
-                selection.model.clone(),
-                self.redact.clone(),
-                self.options.guard_list_timeout,
-            )
-        });
+        let check_persistence = selection.persistence_mode() == Some(true);
+        let ticket = self.rejected.credential_ticket(&self.instance);
+        let wants_audio = ticket.is_some() && attachments::has_audio_candidate(&dispatch.inputs);
+        let cached_audio = self.audio.cached(ticket, &selection.model);
+        let check_audio = wants_audio && (check_persistence || cached_audio.is_none());
+        let model = selection.model.clone();
+        let redact = self.redact.clone();
+        let limit = self.options.guard_list_timeout;
         tokio::spawn(async move {
             let reply = conn
                 .request_value(
@@ -564,18 +565,15 @@ impl Actor {
                     .map(str::to_string)
             });
             let native_code_mode = reply.as_ref().and_then(extract_codex_native_code_mode);
-            let supported = match check {
-                Some((model, redact, limit)) => {
-                    crate::probe::supports_persistence(
-                        &conn,
-                        &redact,
-                        &model,
-                        Instant::now() + limit,
-                    )
-                    .await
-                }
-                None => true,
-            };
+            let (supported, audio_supported) = crate::probe::model_turn_capabilities(
+                &conn,
+                &redact,
+                &model,
+                Instant::now() + limit,
+                check_persistence,
+                check_audio,
+            )
+            .await;
             if supported
                 && let Some(ready) = &mut goal_ready
                 && ready
@@ -586,6 +584,12 @@ impl Actor {
                 return; // The session ended.
             }
             let _ = internal.send(Internal::ConfigRead {
+                ticket,
+                audio_supported: if check_audio {
+                    audio_supported
+                } else {
+                    cached_audio.filter(|_| wants_audio)
+                },
                 attempt,
                 supported,
                 summary,
@@ -620,7 +624,12 @@ impl Actor {
         });
     }
 
-    pub(super) fn send_configured_turn_start(&mut self, attempt: u64, summary: Option<String>) {
+    pub(super) fn send_configured_turn_start(
+        &mut self,
+        attempt: u64,
+        summary: Option<String>,
+        audio_supported: Option<bool>,
+    ) {
         let goal_busy = self.persistence_goal_busy();
         let Some(dispatch) = self.dispatch.as_mut() else {
             return;
@@ -647,9 +656,23 @@ impl Actor {
             runtime::turn_defaults(settings.runtime_mode.clone(), &settings.interaction_mode);
         let effort = runtime::reasoning_effort(selection);
         let client_id = dispatch.inputs.first().map(|i| i.input_id.to_string());
+        // A foreign turn can still be adopted during configuration. Never put
+        // native audio into the dispatch shared with the adopting steer.
+        let mut input = dispatch.input.clone();
+        if audio_supported == Some(true)
+            && let Err(reason) = attachments::append_codex_audio_inputs(
+                &self.spec_thread,
+                &dispatch.inputs,
+                self.options.attachment_resolver.as_ref(),
+                &mut input,
+            )
+        {
+            self.finish_dispatch(TurnStartResult::Declined { reason });
+            return;
+        }
         let mut params = turn_start_params(
             &self.codex_thread,
-            dispatch.input.clone(),
+            input,
             client_id.as_deref(),
             Some(&selection.model),
             effort.as_deref(),
@@ -747,12 +770,19 @@ impl Actor {
                 return;
             }
         }
-        let input = match attachments::codex_input(
+        let mut input = match attachments::codex_input(
             &self.spec_thread,
             &inputs,
             self.options.attachment_resolver.as_ref(),
         ) {
             Ok(input) => input,
+            Err(reason) => {
+                let _ = reply.send(SteerResult::Declined { reason });
+                return;
+            }
+        };
+        let warm = match self.prepare_steer_audio(&inputs, &mut input) {
+            Ok(warm) => warm,
             Err(reason) => {
                 let _ = reply.send(SteerResult::Declined { reason });
                 return;
@@ -776,6 +806,9 @@ impl Actor {
         );
         if started {
             self.send_steer(id);
+        }
+        if let Some((ticket, model)) = warm {
+            self.warm_audio(ticket, model);
         }
     }
 
