@@ -3,7 +3,7 @@
 - **Branch**: `goat/7a32e75e`
 - **Base**: `ef62e52a1ff` (`origin/goat2`)
 - **Work Class**: C4 (wire/contracts + Codex/ACP engine prompt serialization + Web/Mobile composer input surfaces)
-- **Status**: C-Gate Review Round 2 (Fable 5.2 `APPROVE`; Astra 6.3 Round 1 P1 + P2 fixes applied, awaiting Round 2 sign-off)
+- **Status**: Complete — Dual C-Gate `APPROVE` (0 P0 / 0 P1), ready for Draft PR (mobile Release Hermes simulator handoff)
 
 ## Problem & Audit Summary
 
@@ -80,11 +80,40 @@ GOAT 2 already parsed `inputModalities.audio` from Codex `model/list`, parsed AC
 
 - **A-Gate Round 1** (Fable 5.2): `REVISE` — 0 P0, 4 P1, 7 P2. All resolved.
 - **A-Gate Round 2** (Fable 5.2): `APPROVE` with binding amendments B-1 and B-2.
-- **B-Phase Commits**:
+- **B-Phase & C-Gate Fix Commits**:
   - `62438b82dbb`: Rust Layers 0–3 + `packages/contracts-rs` codegen (Astra 6.3 `high`/`default`).
   - `43db516e1d0`: TS/Client/Web/Mobile Layer 4 + devlog.
-- **C-Gate Round 1**:
-  - **Fable 5.2** (fresh): `APPROVE` — 0 P0, 0 P1, 2 P2, 8 P3.
-  - **Astra 6.3** (fresh): `REQUEST_CHANGES` — 0 P0, 1 P1 (generic ACP `audio/aiff` capability vs `shared_prompt.rs` mismatch), 4 P2 (strict-first budget reservation in `shared_prompt.rs`, deterministic steer-before-warm ordering in `actor_dispatch.rs`, `len != size` check in `antigravity_prompt.rs`, UI hint multi-file/alias limits).
-- **C-Gate Round 1 Fixes**: Fixed Astra 6.3's P1 (`audio/aiff` added to `generic_acp_audio_input_capabilities` while Antigravity keeps its 7-MIME list) and 3 P2s (`shared_prompt.rs` strict-first admission + regression test, `send_steer_with_warm` `tokio::join!` deterministic ordering, `antigravity_prompt.rs` `len != size` guard, devlog updated).
-- **C-Gate Round 2**: Pending Astra 6.3 sign-off.
+  - `4ae3ed6ef2e`: C-Gate Round 1 fixes (`audio/aiff` on generic ACP, strict-first budget reservation in `shared_prompt.rs`, deterministic `tokio::join!` steer-before-warm ordering in `actor_dispatch.rs`, `len != size` check in `antigravity_prompt.rs`).
+  - `24720e782b3`: Updated `probe_registry_tests.rs` 8-MIME assertions, added `audio/aiff` (`FORM`/`AIFF`|`AIFC`) to `goat2-engine-api/src/audio.rs`, and scoped `antigravity_prompt.rs` explicitly to its 7-MIME allowlist.
+- **C-Gate**:
+  - **Fable 5.2** (fresh, `high`): `APPROVE` — 0 P0, 0 P1, 2 P2, 8 P3.
+  - **Astra 6.3** (fresh, `high`/`default`): Round 1 `REQUEST_CHANGES` (1 P1 + 4 P2) → Round 2 caught `probe_registry_tests.rs` 7 vs 8 assertion → Final Confirmation `APPROVE` on `24720e782b3` (0 P0, 0 P1).
+
+## Verification
+
+- **PASS (fresh runs)**:
+  - `cargo fmt --check`
+  - `cargo test -p goat2-engine-api` (123 unit + integration tests, 0 failed)
+  - `cargo test -p goat2-contracts` (902 tests incl. generated TS/JSON Schema drift check, 0 failed)
+  - `RUST_TEST_THREADS=4 cargo test -p goat2-engine-acp --lib` (779/779 passed, 0 failed)
+  - `cargo test -p goat2-engine-codex --lib` (149/149 passed) + `cargo test -p goat2-engine-codex --test engine -- audio` (4/4 passed)
+  - `cargo test -p goat2-host-engines` (212 unit + integration tests, 0 failed)
+  - `env -i PATH="$PATH" HOME="$HOME" cargo test -p goat2-engine-sdk --test muse_native_session` (13/13 passed; full crate 0 failed)
+  - `cargo clippy -p goat2-engine-api -p goat2-contracts -p goat2-engine-codex -p goat2-engine-acp -p goat2-host-engines -p goat2-engine-sdk --all-targets -- -D warnings` (0 warnings)
+  - `pnpm -r --workspace-concurrency 4 typecheck` (all 22 packages passed)
+  - `pnpm --filter @goat2/client exec vitest run src/shared/audio.test.ts src/audioInput.test.ts src/providerSanitize.test.ts src/providerManifest.test.ts` (13/13)
+  - `pnpm --filter @goat2/client-runtime exec vp test run src/goat2/providersConfig.test.ts` (14/14)
+  - `pnpm --filter @goat2/web exec vitest run --project unit src/composer/V1ThreadComposer.test.tsx src/composer/ComposerPromptEditor.test.tsx src/composer/audioAttachment.test.tsx src/composer/videoAttachment.test.tsx` (34/34)
+  - `pnpm --filter @goat/mobile exec vp test run --project unit src/lib/composerImages.test.ts src/hermesRuntimeSafety.test.ts src/colorClassCoverage.test.ts` (32/32)
+  - `pnpm lint:oxlint` on all 12 modified TS files (0 warnings, 0 errors)
+  - `pnpm check:i18n` (9 locales, 0 missing keys, 0 new hard-coded strings)
+  - `pnpm check:ratchets` (0 unwired seams, all line ratchets passing; `ComposerPromptEditor.tsx` 997 lines)
+  - `pnpm check:frontend` + `python3 scripts/check-frontend-layers.py` (0 violations)
+  - `python3 scripts/check-layers.py --manifests` (67 crates, 0 violations)
+  - `pnpm check:parity` (0 findings)
+  - `node scripts/check-discipline.ts origin/goat2 HEAD` (0 findings)
+  - `git diff --check` (0 findings)
+- **NOT RUN**:
+  - `apps/mobile` Release Hermes iOS Simulator boot & `scripts/pr-evidence-upload.sh` screenshot (`~/.cache/goat2/locks/ios-sim.lock` held by another lane; PR opened as Draft with explicit handoff).
+  - Live authenticated Codex (`gpt-6.3-astra`) / Antigravity (`agy acp`) end-to-end audio turn (avoided touching live `~/.goat2` userdata).
+  - Web visual before/after browser screenshot capture (verified via DOM unit tests in `audioAttachment.test.tsx` + monochrome semantic token check).
