@@ -222,15 +222,37 @@ and fail on the baseline.
 
 | Branch | Owner | Scope | Tip |
 |---|---|---|---|
-| this lane's worktree branch | Phase 1 lead (mac-studio) | L1-A, L1-B1, L1-B2 | not pushed yet |
+| `goat2_pen_rs_l1ab` | Phase 1 lead | L1-A, L1-B1, L1-B2 | `6f9918eeae` implementation, `d4fa9dd17e` review fixes, then this devlog update (2026-12-17); Draft PR |
 
 ## Verification Proofs
 
-See the implementation review follow-up below for working-tree proof against `6f9918eeae`.
+Observed on `d4fa9dd17e` by the lead (fresh runs), in addition to the follow-up section below:
+
+- `cargo test -p goat2-mobile-transport -p goat2-client-ffi`: 135 passed, 0 failed. Clippy `-D warnings` and
+  `cargo fmt --check` clean; `check-apple-deps.sh` passed for iOS, iOS Simulator and Darwin arm64.
+- `go test -count=1 ./mobile/ ./conformance-vectors/` in `pen` and `go test -count=1 ./...` in
+  `apps/mobile/modules/goat-pen/go` passed; `go vet` clean.
+- `generate-bindings.sh --check`: deterministic bindings and the Swift 6 smoke test (moved shell files, ownership
+  registry, Rust hint provider, transport bridge) passed.
+- `pnpm exec vitest run` on 11 files (native source tests, `penDirectAddrs`, `platform`, `freezeGuard`,
+  `penTransportSwitch`, `penTransportBridge`, `runtime.pen-startup`, `goat-pen/index`): 173 passed.
+  Mobile `tsc` 0 errors, oxlint on changed TS, `pnpm check:ratchets`, discipline 0 findings, `git diff --check`.
+- Fail-first: the stalled-load forget test fails with the earlier wait-then-fence barrier (stale token still current)
+  and passes with the immediate fence; further red runs are listed in the follow-up section.
+- Reviews (Astra 6.3, high): plan r1 FAIL (4 P1) and r2 FAIL (2 P1), fixed forward as A1-A8; code r1 REQUEST CHANGES
+  (1 P1, 3 P2) on `6f9918eeae`, fixed in `d4fa9dd17e`; code r2 APPROVE (0 P0, 0 P1, no P2/P3) on `d4fa9dd17e`.
+- NOT RUN: Kotlin compile and unit tests (no JDK on the build host); iOS prelink and Android .so app builds with Go
+  excluded, Go only and both linked (no Xcode); the paired Release Hermes simulator proof; `ci:rust-test`,
+  `ci:rust-full`, `ci:mobile`, `ci:pen`.
 
 ## Open Gaps
 
-- Plan review round 1: FAIL (4 P1) -> A1-A6. Round 2: FAIL (2 P1) -> A7-A8, fixed forward; verified in the code review.
+1. Before Ready, on a Mac with Xcode and a JDK: build iOS and Android (goat-pen-rs linked and unlinked), run the
+   moved Kotlin unit tests and the new `PenDirectHintOwnership` Kotlin test, and attach the Release Hermes
+   simulator screenshot of a paired machine (AGENTS.md section 8), then run the opt-in CI jobs above.
+2. L1-E: relay-list preload still goes through Go at native startup (reads only the compiled list); move it and the
+   LAN/network-path events to the shell. Android `onBackgroundQuiesce` emission still lives in `GoatPenModule`.
+3. Lane 7: the persisted file stays at 32 nodes until older readers handle more; memory keeps 256.
 
 
 ## Amendments after plan review round 1 (Astra 6.3: FAIL, 4 P1) — these supersede the sections above
