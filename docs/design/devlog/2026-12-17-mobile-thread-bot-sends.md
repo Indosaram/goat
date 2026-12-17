@@ -1,4 +1,4 @@
-# Hub bot sends from mobile threads (#6208)
+# Hub bot sends from thread views, web and mobile (#6208)
 
 ## Plan and audit
 
@@ -109,3 +109,45 @@ client-runtime production files.
 
 NOT RUN: Release Hermes simulator or paired live-host UI verification, excluded by the lead.
 NOT RUN: Remote CI, push and PR, excluded from this local-only follow-up.
+
+## Web: thread views send under the Hub fence (lead, 2026-12-17)
+
+Observed on base `e75a058c83`: `apps/web/src/threads/thread-mode/ThreadColumn.tsx` sent
+`send_input` with only `threadId` and `machine`, so a Hub-managed host refused every send from a
+bot conversation opened in Threads (`crates/goat2-host-core/src/core/commands/send_owner.rs`
+`check_send_owner`). Bot Home already sent `botId` and `expectedPoolOwner`
+(`apps/web/src/bot-home/poolMainBot.ts` `botSendTarget`).
+
+Commits `4031026c4b`, `5bfb80ebd7`, `5a332fbb72`, `e0b1474c50`:
+
+- `threadSendTarget` (`apps/web/src/bot-home/poolMainBot.ts`) attaches the fence only when the
+  current verified roster holds the conversation on that machine (session or any chat tab, as
+  `BotProfile::owns_chat` counts them). It returns null for another machine's copy, a bot outside
+  the roster, or a known Hub whose roster is still unverified. Standalone and ordinary threads keep
+  their old target.
+- `apps/web/src/threads/thread-mode/useHubThreadSend.ts` watches the roster for bot cards (also in
+  a desktop popout), shows `composer.hubBotUnavailable` and keeps the text. `ThreadColumn.tsx` uses
+  it for composer sends (every `send_input` mode), visual follow-up and `/compact`. The target is
+  pinned before an approval is declined and refused if the Hub tuple moved meanwhile.
+- The Changes panel (`ReviewCommentBatchBar.tsx`) and live voice (`LiveVoiceWorkspaceHost.tsx`)
+  use the same target.
+
+Reviews (Codex `gpt-6.3-astra`, high): round 1 found 0 P0 / 1 P1 (fence not pinned across the
+approval decline) / 3 P2; round 2 found 0 P0 / 0 P1 on web. All were fixed.
+
+Observed verification on `e0b1474c50`:
+
+- `npx vitest run src/threads/hubBotThreadSend.component.test.tsx` (apps/web): 7 of 8 failed on the
+  base source (`send_input` without `expectedPoolOwner`); all pass now. The pinned-approval test
+  failed with the pin removed.
+- `npx vitest run --project unit src/bot-home src/threads src/changes src/sideChat src/popout src/voice`
+  (apps/web): 123 files, 966 passed, 1 skipped (pre-existing).
+- `npx playwright test e2e/hub-bot-thread-send.spec.ts e2e/fleet-auto-hub.spec.ts` (apps/web): 4
+  passed. The new spec failed on the base source on the missing `expectedPoolOwner`.
+- `pnpm --filter @goat2/web typecheck`, `pnpm -r typecheck`, `pnpm lint:oxlint`,
+  `pnpm check:ratchets`, `python3 scripts/check-frontend-layers.py`, `node scripts/check-discipline.ts`,
+  `git diff --check`: all passed.
+- `cargo test -p goat2-host-core --lib send_owner`: 1 passed (host fencing unchanged).
+
+NOT RUN: a Hub with a real secondary machine end to end; covered by the fake-host e2e and component tests.
+NOT RUN: iOS Release Hermes simulator check of the mobile commits on this build machine (no Xcode); the coordinator runs it on another Mac.
