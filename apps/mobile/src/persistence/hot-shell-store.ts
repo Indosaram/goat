@@ -66,6 +66,9 @@ export interface HotShellKvStore {
   readonly setStringSync: (key: string, value: string) => void;
   readonly deleteKeySync: (key: string) => void;
   readonly clearAllSync: () => void;
+  readonly flushBatchSync?: (
+    entries: ReadonlyArray<readonly [key: string, value: string | null]>,
+  ) => void;
   readonly flushBatchAsync?: (
     entries: ReadonlyArray<readonly [key: string, value: string | null]>,
   ) => Promise<void>;
@@ -164,24 +167,90 @@ export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): Hot
   const runAsync = database.runAsync;
   const maxUpsertsPerStatement = 300;
   const maxDeletesPerStatement = 500;
+  const maxReadCacheEntries = 512;
+  const readCache = new Map<string, string | null>();
+
+  const cacheSet = (key: string, value: string | null) => {
+    if (readCache.has(key)) {
+      readCache.delete(key);
+    } else if (readCache.size >= maxReadCacheEntries) {
+      const oldest = readCache.keys().next();
+      if (!oldest.done) {
+        readCache.delete(oldest.value);
+      }
+    }
+    readCache.set(key, value);
+  };
+
+  const flushBatchSync = (
+    entries: ReadonlyArray<readonly [key: string, value: string | null]>,
+  ) => {
+    if (entries.length === 0) return;
+    const upserts: Array<readonly [string, string]> = [];
+    const deletes: Array<string> = [];
+    for (const [key, value] of entries) {
+      if (value === null) deletes.push(key);
+      else upserts.push([key, value]);
+    }
+    const now = Date.now();
+    for (let i = 0; i < upserts.length; i += maxUpsertsPerStatement) {
+      const chunk = upserts.slice(i, i + maxUpsertsPerStatement);
+      const placeholders = chunk.map(() => "(?, ?, ?)").join(", ");
+      const params: Array<string | number> = [];
+      for (const [key, value] of chunk) {
+        params.push(key, value, now);
+      }
+      database.runSync(
+        `INSERT INTO hot_shell_kv (key, value, updated_at)
+         VALUES ${placeholders}
+         ON CONFLICT (key) DO UPDATE SET
+           value = excluded.value,
+           updated_at = excluded.updated_at`,
+        ...params,
+      );
+      for (const [key, value] of chunk) {
+        cacheSet(key, value);
+      }
+    }
+    for (let i = 0; i < deletes.length; i += maxDeletesPerStatement) {
+      const chunk = deletes.slice(i, i + maxDeletesPerStatement);
+      const placeholders = chunk.map(() => "?").join(", ");
+      database.runSync(
+        `DELETE FROM hot_shell_kv WHERE key IN (${placeholders})`,
+        ...chunk,
+      );
+      for (const key of chunk) {
+        cacheSet(key, null);
+      }
+    }
+  };
 
   return {
     getStringSync: (key) => {
+      if (readCache.has(key)) {
+        return readCache.get(key) ?? null;
+      }
       const row = database.getFirstSync<{ readonly value: string }>(
         "SELECT value FROM hot_shell_kv WHERE key = ?",
         key,
       );
-      return row?.value ?? null;
+      const value = row?.value ?? null;
+      cacheSet(key, value);
+      return value;
     },
     setStringSync: (key, value) => {
       database.runSync(upsertSql, key, value, Date.now());
+      cacheSet(key, value);
     },
     deleteKeySync: (key) => {
       database.runSync("DELETE FROM hot_shell_kv WHERE key = ?", key);
+      cacheSet(key, null);
     },
     clearAllSync: () => {
       database.runSync("DELETE FROM hot_shell_kv");
+      readCache.clear();
     },
+    flushBatchSync,
     ...(typeof runAsync === "function"
       ? {
           // Run single-statement multi-row upserts/deletes directly on the configured connection
@@ -214,6 +283,9 @@ export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): Hot
                    updated_at = excluded.updated_at`,
                 ...params,
               );
+              for (const [key, value] of chunk) {
+                cacheSet(key, value);
+              }
             }
             for (let i = 0; i < deletes.length; i += maxDeletesPerStatement) {
               const chunk = deletes.slice(i, i + maxDeletesPerStatement);
@@ -223,6 +295,9 @@ export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): Hot
                 `DELETE FROM hot_shell_kv WHERE key IN (${placeholders})`,
                 ...chunk,
               );
+              for (const key of chunk) {
+                cacheSet(key, null);
+              }
             }
           },
         }

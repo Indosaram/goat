@@ -461,6 +461,7 @@ export function createMobileGoat2CursorPersistence(kv: HotShellKvStore = default
   // Last written or read compact shell chunks per environment (checked against the stored header before reuse).
   const coldIndexMemo = createShellColdIndexMemo();
   const legacyCleared = new Set<string>();
+  const overCapCardCountByEnv = new Map<string, number>();
 
   const shell: MobileGoat2ShellCursorPersistence = {
     loadCursor: (environmentId) =>
@@ -501,6 +502,7 @@ export function createMobileGoat2CursorPersistence(kv: HotShellKvStore = default
       const legacyKey = `${SHELL_BASELINE_KEY_PREFIX}${environmentId}`;
       const cursorKey = `${SHELL_CURSOR_KEY_PREFIX}${environmentId}`;
       if (baseline === null) {
+        overCapCardCountByEnv.delete(environmentId);
         deleteShellColdIndex(kv, environmentId, coldIndexMemo);
         kv.deleteKeySync(legacyKey);
         legacyCleared.add(environmentId);
@@ -509,9 +511,13 @@ export function createMobileGoat2CursorPersistence(kv: HotShellKvStore = default
       const cards = Array.isArray(baseline.cards)
         ? baseline.cards
         : [...(baseline.cards as ReadonlyMap<string, unknown>).values()];
+      const latchedOverCap = overCapCardCountByEnv.get(environmentId);
+      if (latchedOverCap !== undefined && cards.length >= latchedOverCap) {
+        return;
+      }
       // Once compact, keep using the index even if the fleet shrinks; loadBaseline reads it at any size.
-      // Large fleets go straight to the index without serializing a disposable full baseline.
-      if (!coldIndexMemo.entries.has(environmentId) && cards.length <= 256) {
+      // Multi-machine fleets (> 100 cards) go straight to the index without serializing a disposable legacy string.
+      if (!coldIndexMemo.entries.has(environmentId) && cards.length <= 100) {
         const encoded = JSON.stringify({
           cursor: baseline.cursor,
           cards,
@@ -542,12 +548,15 @@ export function createMobileGoat2CursorPersistence(kv: HotShellKvStore = default
       );
       if (written.status === "over-cap") {
         // Baseline and cursor go together, so a cold start subscribes without a cursor instead of losing cards.
+        // Latch the card count so subsequent ticks do not re-encode and discard megabytes in a loop.
+        overCapCardCountByEnv.set(environmentId, cards.length);
         deleteShellColdIndex(kv, environmentId, coldIndexMemo);
         kv.deleteKeySync(legacyKey);
         kv.deleteKeySync(cursorKey);
         legacyCleared.add(environmentId);
         return;
       }
+      overCapCardCountByEnv.delete(environmentId);
       // The compact index supersedes the legacy string: remove it once per switch.
       if (!legacyCleared.has(environmentId)) {
         kv.deleteKeySync(legacyKey);

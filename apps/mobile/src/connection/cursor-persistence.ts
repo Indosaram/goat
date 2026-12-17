@@ -45,6 +45,15 @@ export function createCoalescedCursorKvStore(
   };
 
   const applySync = (entries: ReadonlyArray<readonly [string, string | null]>) => {
+    if (entries.length === 0) return;
+    if (store.flushBatchSync !== undefined) {
+      try {
+        store.flushBatchSync(entries);
+        return;
+      } catch {
+        // Fall back to best-effort per-key writes below.
+      }
+    }
     for (const [key, value] of entries) {
       try {
         if (value === null) store.deleteKeySync(key);
@@ -162,8 +171,11 @@ export function createCoalescedHotShellKvStore(
       coalesced.clearPending();
       underlying.clearAllSync();
     },
+    ...(underlying.flushBatchSync !== undefined
+      ? { flushBatchSync: (entries) => underlying.flushBatchSync?.(entries) }
+      : {}),
     ...(underlying.flushBatchAsync !== undefined
-      ? { flushBatchAsync: (entries) => underlying.flushBatchAsync!(entries) }
+      ? { flushBatchAsync: (entries) => underlying.flushBatchAsync?.(entries) ?? Promise.resolve() }
       : {}),
   };
 }

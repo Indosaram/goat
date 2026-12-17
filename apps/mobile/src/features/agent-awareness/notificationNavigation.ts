@@ -82,6 +82,9 @@ export function useAgentNotificationNavigation(
     setAndroidThreadOnScreen(threadOnScreenWith(thread));
   }, [pathname, navigationState]);
 
+  const lastSentPresenceRef = useRef<Map<EnvironmentId, string>>(new Map());
+  const emitPresenceRef = useRef<((appActive: boolean) => void) | null>(null);
+
   useEffect(() => {
     const emitPresence = (appActive: boolean) => {
       const onInboxScreen =
@@ -89,22 +92,38 @@ export function useAgentNotificationNavigation(
         (routeKindRef.current === "home" && isHomeInboxTabActive());
       const catalog = registry.get(environmentCatalog.catalogValueAtom);
       if (!catalog.isReady) return;
+      const live = currentLiveCall();
+      const liveEnvironmentId =
+        live?.confirmed && !live.muted ? live.target.environmentId : undefined;
+      const currentThread = threadOnScreenWith(deepLinkOnScreen.current);
+      const lastSent = lastSentPresenceRef.current;
+      for (const environmentId of lastSent.keys()) {
+        if (!catalog.entries.has(environmentId)) {
+          lastSent.delete(environmentId);
+        }
+      }
       for (const environmentId of catalog.entries.keys()) {
         const phase = registry.get(
           environmentPresentations.presentationAtom(environmentId),
         )?.connection.phase;
-        if (phase !== "connected") continue;
-        const live = currentLiveCall();
+        if (phase !== "connected") {
+          lastSent.delete(environmentId);
+          continue;
+        }
         const payload = buildMobilePresencePayload({
-          liveEnvironmentId: live?.confirmed && !live.muted ? live.target.environmentId : undefined,
+          liveEnvironmentId,
           environmentId,
           appActive,
-          threadOnScreen: threadOnScreenWith(deepLinkOnScreen.current),
+          threadOnScreen: currentThread,
           onInboxScreen,
         });
+        const key = `${payload.focused ? "1" : "0"}\0${payload.activeThreadIds.join(",")}\0${payload.viewingInbox ? "1" : "0"}\0${payload.voiceActive ? "1" : "0"}`;
+        if (lastSent.get(environmentId) === key) continue;
+        lastSent.set(environmentId, key);
         void sendPresence({ environmentId, input: payload });
       }
     };
+    emitPresenceRef.current = emitPresence;
     emitPresence(AppState.currentState === "active");
     const appStateSub = AppState.addEventListener("change", (nextState) => {
       emitPresence(nextState === "active");
@@ -131,12 +150,17 @@ export function useAgentNotificationNavigation(
       },
     });
     return () => {
+      emitPresenceRef.current = null;
       appStateSub.remove();
       stopVoice();
       stopBotChat();
       Notifications.setNotificationHandler(null);
     };
-  }, [registry, sendPresence, pathname, navigationState]);
+  }, [registry, sendPresence]);
+
+  useEffect(() => {
+    emitPresenceRef.current?.(AppState.currentState === "active");
+  }, [pathname, navigationState]);
 
   useEffect(() => {
     const channels = ensureGoatPushChannels(Platform.OS, locale, Notifications).then((ok) => {

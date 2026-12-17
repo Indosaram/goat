@@ -378,7 +378,7 @@ func TestAnOldNodeWithoutTheAddrsStreamLeavesThePhoneOnTheRelay(t *testing.T) {
 		if cache.Len() != 0 || cache.Hints(nid, pub) != "" {
 			t.Fatalf("connection %d cached %q", i, cache.Hints(nid, pub))
 		}
-		cache.lastAsk = map[string]time.Time{} // ask again on the next connection
+		cache.lastAsk = map[string]askHistory{} // ask again on the next connection
 	}
 	n, _ := NodeFromHints(nid, pub, "", rs.URL)
 	if _, err := FetchDirectAddrs(phone, n, 5000); RelayCloseCode(err) != CloseCodeNotAdmitted {
@@ -444,7 +444,7 @@ func TestAStaleCachedAddressFallsBackToTheRelayAndIsDropped(t *testing.T) {
 
 	// The next connection (on the relay: nothing cached) asks the node and caches its current candidates.
 	cache.fetch = ask
-	cache.lastAsk = map[string]time.Time{}
+	cache.lastAsk = map[string]askHistory{}
 	s, _ = dialWithCache(t, cache, phone, mac.nodeID, mac.noisePub, "", rs.URL)
 	s.Close()
 	cache.wait()
@@ -468,7 +468,7 @@ func cacheNode(t *testing.T, direct ...string) (*Node, string) {
 	return n, pub
 }
 
-// (4) The cache holds at most 32 nodes, forgets entries after 7 days, forgets a node that refused the phone (4401),
+// (4) The cache holds at most 256 nodes, forgets entries after 7 days, forgets a node that refused the phone (4401),
 // drops a node on Forget (unpair) and everything on Clear (removing its file), never stores an ask that was in flight
 // across a Forget, and asks one node at most once per 30 s.
 func TestTheCacheIsBoundedExpiresAndIsClearedOnUnpair(t *testing.T) {
