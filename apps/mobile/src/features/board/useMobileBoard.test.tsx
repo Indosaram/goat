@@ -248,3 +248,18 @@ it("requires forwarding support and scopes remote watches, actions and projectio
     expect(action).toHaveBeenCalledWith({ machine, action: expect.objectContaining({ action: "post" }) });
   } finally { remote.unmount(); }
 });
+
+it("targets remote peeks and joins with raw ids and refuses cross-machine joins", async () => {
+  const machine = { nodeId: "my:peer", name: "my:peer" };
+  const call = vi.fn(({ action }: { action: { action: string } }) => Effect.succeed({ action: action.action }));
+  f.client["goat2.remoteBoard"] = () => Stream.make(true);
+  f.client["goat2.boardAction"] = call;
+  const result = await mount(true, ThreadId.make("goat2-remote:my%3Apeer:owner"));
+  try {
+    expect(call).toHaveBeenCalledWith({ machine, action: { action: "summary", boardId: "brd_owner" } });
+    await expect(result.peek().joinThread(ThreadId.make("local"))).resolves.toMatchObject({ ok: false, code: "conflicting_machine" });
+    expect(call).toHaveBeenCalledOnce();
+    await act(async () => { await result.peek().joinThread(ThreadId.make("goat2-remote:my%3Apeer:worker")); });
+    expect(call).toHaveBeenCalledWith({ machine, action: { action: "join_thread", boardId: "brd_owner", threadId: "worker" } });
+  } finally { result.unmount(); }
+});
