@@ -339,27 +339,39 @@ mod tests {
     }
 
     /// A gone host's file goes only once it is old: the pid in its name can belong to a live host
-    /// in another PID namespace, whose fresh file must stay.
+    /// in another PID namespace, whose fresh file must stay. A file dated in the future (the clock
+    /// moved back) counts as fresh.
     #[cfg(unix)]
     #[test]
     fn orphaned_mhc_config_sweep_removes_only_old_files_of_gone_hosts() {
+        /// Removes the folder when the test ends, a failed assertion included.
+        struct RemoveDir(PathBuf);
+        impl Drop for RemoveDir {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
         // Above every pid_max (Linux 2^22, macOS 99998), so no process has it.
         const GONE: u32 = 2_147_483_647;
         let dir = std::env::temp_dir().join(format!("goat2-mhc-sweep-{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
-        let place = |owner: u32, serial: u32, old: bool| {
+        let _remove_dir = RemoveDir(dir.clone());
+        let place = |owner: u32, serial: u32, modified: Option<std::time::SystemTime>| {
             let path = dir.join(format!("{MHC_MCP_CONFIG_PREFIX}-{owner}-{serial}.json"));
             let file = fs::File::create(&path).unwrap();
-            if old {
-                // Long before the safety window, set without reading the clock.
-                let long_ago = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(86_400);
-                file.set_modified(long_ago).unwrap();
+            if let Some(modified) = modified {
+                file.set_modified(modified).unwrap();
             }
             path
         };
-        let fresh_gone = place(GONE, 0, false);
-        let old_gone = place(GONE, 1, true);
-        let old_live = place(std::os::unix::process::parent_id(), 2, true);
+        // Long before the safety window, set without reading the clock.
+        let long_ago = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(86_400);
+        // A day ahead of now, as after the clock moved back.
+        let tomorrow = std::time::SystemTime::now() + Duration::from_secs(86_400);
+        let fresh_gone = place(GONE, 0, None);
+        let old_gone = place(GONE, 1, Some(long_ago));
+        let future_gone = place(GONE, 2, Some(tomorrow));
+        let old_live = place(std::os::unix::process::parent_id(), 3, Some(long_ago));
 
         remove_orphaned_mhc_configs(&dir);
 
@@ -368,7 +380,10 @@ mod tests {
             "a fresh file of a gone pid was removed"
         );
         assert!(!old_gone.exists(), "an old file of a gone pid was kept");
+        assert!(
+            future_gone.exists(),
+            "a future-dated file of a gone pid was removed"
+        );
         assert!(old_live.exists(), "an old file of a live host was removed");
-        fs::remove_dir_all(&dir).unwrap();
     }
 }
