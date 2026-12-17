@@ -22,7 +22,10 @@ const RESERVED_LAUNCH_OPTIONS: &[&str] = &[
 ];
 
 /// mhc's delegation tools: maho-task `TOOL_NAMES`, maho-team `TOOL_NAMES`, `workpool` and
-/// `workflow`. mhc matches `--exclude-tools` names exactly (no patterns), so each is listed.
+/// `workflow`. mhc withholds a tool whose name equals an `--exclude-tools` entry, and an entry
+/// ending in `*` withholds every tool whose name starts with the part before it (maho-core
+/// `agent_session.rs`, checked when a tool registers). GOAT still lists each name, so the list
+/// says exactly what it closes and a later mhc tool that shares a prefix is not withheld unseen.
 const DELEGATION_TOOLS: &[&str] = &[
     "task",
     "task_output",
