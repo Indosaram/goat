@@ -107,8 +107,13 @@ pub(super) fn append_system_prompt(instructions: Option<&str>) -> String {
     }
 }
 
-/// Plan mode never edits or runs commands; mhc's `edit` permission covers edit, write,
-/// apply_patch and multiedit.
+/// Plan mode's denials: edits, shell and eval (mhc's `edit` permission covers edit, write,
+/// apply_patch and multiedit). Other tools that change something are not denied: external MCP
+/// tools, `mcp_goat_goat_call`, the delegation, thread and schedule tools, and `monitor` on a
+/// path fall to `read-only`'s ask, so in plan mode the user is asked and can approve them. GOAT 2
+/// runs with plan mode off (goat2-host-core `HostOptions::plan_mode_enabled` is false by default)
+/// and no generic mark tells which tools change something, so there is no deny-all with an allowed
+/// read set.
 const PLAN_DENY_RULES: &str = "edit=deny,bash=deny,eval=deny,ast_grep_replace=deny";
 
 /// Refuse launch arguments (already normalized by [super::resolve_launch_args]) that set an
@@ -176,8 +181,15 @@ pub(super) fn merge_exclude_tools(
 }
 
 /// `--permission-preset <preset> --permission <rules>` for a GOAT runtime mode. Plan mode is
-/// read-only with edits, shell and eval denied whatever the runtime mode. mhc keeps only the last
+/// read-only with [PLAN_DENY_RULES] whatever the runtime mode. mhc keeps only the last
 /// `--permission` it is given, so the rules travel comma-separated in one flag.
+///
+/// Auto maps to `read-only`, as the Pi and OmO launches map it to approval-required. mhc's `auto`
+/// preset is meant as the same mode (a policy approves project reads, edits and read-only commands
+/// and asks for the rest: maho-ext-permission-system `src/auto_policy.rs:175` `decide_auto`), but
+/// in mhc main 8ff736e83 only that file's tests call the policy: `auto` is `*=ask` plus
+/// `credential_file=ask` (`src/config.rs:76`), so it would ask even for the reads `read-only`
+/// allows.
 pub(super) fn permission_args(runtime_mode: &RuntimeMode, plan: bool) -> [String; 4] {
     let preset = if plan {
         "read-only"
@@ -185,7 +197,8 @@ pub(super) fn permission_args(runtime_mode: &RuntimeMode, plan: bool) -> [String
         match runtime_mode {
             RuntimeMode::FullAccess => "full-access",
             RuntimeMode::AutoAcceptEdits => "accept-edits",
-            // Everything except read/list/grep asks, as the Pi extension's approval policy did.
+            // Everything except read/list/grep asks, as the Pi extension's approval policy did;
+            // Auto too (see above).
             RuntimeMode::ApprovalRequired | RuntimeMode::Auto | RuntimeMode::Unknown(_) => {
                 "read-only"
             }

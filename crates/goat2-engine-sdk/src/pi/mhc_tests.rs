@@ -309,6 +309,7 @@ fn runtime_modes_map_to_mhc_permission_presets() {
         (RuntimeMode::FullAccess, "full-access"),
         (RuntimeMode::AutoAcceptEdits, "accept-edits"),
         (RuntimeMode::ApprovalRequired, "read-only"),
+        // Deliberately not mhc's `auto`, which today asks even for reads (see permission_args).
         (RuntimeMode::Auto, "read-only"),
         (RuntimeMode::Unknown("custom".into()), "read-only"),
     ];
