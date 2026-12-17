@@ -86,6 +86,9 @@ impl WsHost for BoundHost {
     async fn command(&self, command: Command) -> CommandReply {
         self.host.command(command).await
     }
+    fn board(&self) -> Option<Arc<goat2_host_ports::board::HostBoardRuntime>> {
+        WsHost::board(&self.host)
+    }
     fn this_machine(&self) -> Option<MachineRef> {
         self.host.this_machine()
     }
