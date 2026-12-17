@@ -756,8 +756,13 @@ mod unix {
     }
 
     pub fn process_alive(pid: u32) -> bool {
-        // SAFETY: signal 0 only checks existence.
-        let rc = unsafe { libc::kill(pid as libc::pid_t, 0) };
+        // A pid beyond `pid_t` would turn negative and probe a process group (every process as
+        // -1), so it counts as alive: no caller removes what such a process may own.
+        let Ok(pid) = libc::pid_t::try_from(pid) else {
+            return true;
+        };
+        // SAFETY: signal 0 only checks existence and delivers nothing.
+        let rc = unsafe { libc::kill(pid, 0) };
         rc == 0 || io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
     }
 
