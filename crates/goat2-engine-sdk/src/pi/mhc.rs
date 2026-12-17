@@ -13,6 +13,14 @@ use std::collections::HashSet;
 
 /// Options GOAT sets for mhc itself: a user value would replace GOAT's MCP servers or permissions,
 /// and mhc rejects GOAT's TypeScript extension.
+///
+/// `--no-extensions`/`-ne` is not reserved: in mhc (main 8ff736e83) it drops only discovered user
+/// extensions and the global-default shims (`diff`, `files`, `prompt-url-widget`, `tps`), never a
+/// builtin such as `mcp` or `permission-system` (maho-cli `src/cli/default_extensions.rs:440-449`
+/// `retain_no_extensions_factories`, `src/cli/user_extensions.rs:272-275`,
+/// `src/cli/extension_registry.rs:22,29,74`). `--tools`/`-t` and `--no-tools`/`-nt` are not
+/// reserved either: they are the user's explicit choice of tools, even though narrowing them also
+/// withholds GOAT's tools.
 const RESERVED_LAUNCH_OPTIONS: &[&str] = &[
     "--mcp-config",
     "--permission",
