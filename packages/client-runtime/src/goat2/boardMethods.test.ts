@@ -75,3 +75,30 @@ describe("board wire methods", () => {
     expect(result).toMatchObject({ _tag: "Failure", failure: { reason: "epoch_mismatch" } });
   });
 });
+
+it("isolates a paired machine's updates and unsubscribe from the local board", async () => {
+  const machine = { nodeId: "peer", name: "Studio" };
+  const boardId = "brd_t";
+  const local: unknown[] = [];
+  const result = await Effect.runPromise(Effect.scoped(Effect.gen(function* () {
+    const host = makeHostDouble({ onSend(frame, { push }) {
+      if (frame.type === "subscribe_board") {
+        push({ type: "board_update", machine, boardId, update: { type: "resync", boardId, error: { code: "gap", message: "refresh" } } });
+        push({ type: "command_result", reqId: frame.reqId, ok: true, value: { boardSubscription: { boardId, afterSeq: 0 } } });
+      }
+      if (frame.type === "unsubscribe_board") push({ type: "command_result", reqId: frame.reqId, ok: true });
+      if (frame.type === "board_action") push({ type: "command_result", reqId: frame.reqId, ok: true, value: { boardAction: { action: "summary", boardId } } });
+    } });
+    const wire = yield* makeGoat2Wire(host.socket);
+    const remove = wire.onBoardUpdate(boardId, event => local.push(event), () => {});
+    const methods = registerGoat2BoardMethods();
+    const events = yield* methods["goat2.subscribeBoard"](wire, { boardId, machine }).pipe(Stream.runCollect);
+    yield* methods["goat2.boardAction"](wire, { machine, action: { action: "summary", boardId } });
+    remove();
+    return { events: Array.from(events), sent: host.sent };
+  })));
+  expect(local).toEqual([]);
+  expect(result.events.map(e => e.type)).toEqual(["subscribed", "update"]);
+  expect(result.sent).toContainEqual(expect.objectContaining({ type: "unsubscribe_board", boardId, machine }));
+  expect(result.sent).toContainEqual(expect.objectContaining({ type: "board_action", machine, action: { action: "summary", boardId } }));
+});

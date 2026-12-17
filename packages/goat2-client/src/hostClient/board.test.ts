@@ -82,3 +82,26 @@ describe("board watch", () => {
     });
   });
 });
+
+it("isolates local and remote watches and targets board commands by machine", () => {
+  const { client, sent, deliver } = setup();
+  const machine = { nodeId: "peer", name: "Studio" };
+  const boardId = "brd_t-owner";
+  const local = vi.fn(), remote = vi.fn();
+  const here = client.subscribeBoard(boardId, local);
+  const there = client.subscribeBoard(boardId, remote, undefined, machine);
+  deliver({ type: "board_update", boardId, update: summary(boardId), machine: { ...machine, name: "Renamed" } });
+  expect(remote).toHaveBeenCalledOnce();
+  expect(local).not.toHaveBeenCalled();
+  deliver({ type: "board_update", boardId, update: summary(boardId) });
+  expect(local).toHaveBeenCalledOnce();
+  expect(remote).toHaveBeenCalledOnce();
+  void client.boardAction({ action: "summary", boardId }, machine);
+  there.close();
+  here.close();
+  expect(sent.filter(f => f.type === "subscribe_board" || f.type === "unsubscribe_board" || f.type === "board_action")
+    .map(f => [f.type, "machine" in f ? f.machine : null])).toEqual([
+      ["subscribe_board", null], ["subscribe_board", machine], ["board_action", machine],
+      ["unsubscribe_board", machine], ["unsubscribe_board", null],
+    ]);
+});
