@@ -202,13 +202,53 @@ describe("a Hub bot conversation opened from Threads (#6208)", () => {
     expect(editor?.getValue()).toContain("Is this still the Hub?");
   });
 
-  it("while the Hub is not ready (offline or preparing), the client's Hub gate refuses it before the wire", async () => {
+  it("while the Hub is not ready (offline or preparing), nothing goes out and the text stays", async () => {
     const t = mount(botCard("hub-reviewer", "reviewer", { machine: STUDIO }));
     t.status({ remoteBots: true, poolMain: { nodeId: STUDIO.nodeId, botId: "goat" }, poolOwner: owner(STUDIO.nodeId, "3", "unavailable") });
     await t.send("Are you there?");
-    await vi.waitFor(() => expect(t.client.getSnapshot().outbox.at(-1)?.status).toBe("failed"));
-    expect(t.client.getSnapshot().outbox.at(-1)?.target).toMatchObject({ threadId: "hub-reviewer", botId: "reviewer" });
+    expect(t.client.getSnapshot().outbox).toHaveLength(0);
+    expect(t.host.textContent).toContain(HUB_REFUSAL);
+    expect(editor?.getValue()).toContain("Are you there?");
     expect(t.sends()).toHaveLength(0);
+  });
+
+  it("a send pinned before an open approval is declined goes nowhere when the Hub restarts meanwhile", async () => {
+    const card = botCard("hub-reviewer", "reviewer", { machine: STUDIO });
+    const t = mount(card);
+    t.status({ remoteBots: true, poolMain: { nodeId: STUDIO.nodeId, botId: "goat" }, poolOwner: owner(STUDIO.nodeId, "1") });
+    await t.roster([MAIN, MEMBER], STUDIO);
+    const sub = t.transport.sent.find((f): f is Extract<ClientFrame, { type: "subscribe_thread" }> => f.type === "subscribe_thread" && f.machine?.nodeId === STUDIO.nodeId);
+    if (!sub) throw new Error("Expected the thread subscription");
+    await act(async () => {
+      t.transport.emit({ type: "thread_event", subId: sub.subId, threadId: card.id, machine: STUDIO, line: { v: 1, seq: 1, at: "2026-12-17T00:00:00Z", type: "request.opened", requestId: "r1", runId: null, itemId: null, kind: "approval", summary: "Run the migration?" } } as unknown as HostFrame);
+      t.transport.emit({ type: "thread_caught_up", subId: sub.subId, threadId: card.id, machine: STUDIO, cursor: { epoch: "e1", seq: 1 } } as unknown as HostFrame);
+      await Promise.resolve();
+    });
+    await t.send("Use the other approach.");
+    const decline = await vi.waitFor(() => {
+      const frame = t.transport.sent.find((f): f is Extract<ClientFrame, { type: "resolve_request" }> => f.type === "resolve_request");
+      if (!frame) throw new Error("the approval is not declined yet");
+      return frame;
+    });
+    // The Hub restarts on the same machine while the approval is being declined.
+    t.status({ remoteBots: true, poolMain: { nodeId: STUDIO.nodeId, botId: "goat" }, poolOwner: owner(STUDIO.nodeId, "2") });
+    await t.roster([MAIN, MEMBER], STUDIO);
+    await act(async () => {
+      t.transport.emit({ type: "command_result", reqId: decline.reqId, ok: true, value: {} } as unknown as HostFrame);
+      await Promise.resolve();
+    });
+    await act(async () => { await Promise.resolve(); });
+    await vi.waitFor(() => expect(t.host.textContent).toContain(HUB_REFUSAL));
+    expect(t.sends()).toHaveLength(0);
+  });
+
+  it("while a known Hub's roster is still being read, nothing is queued and the text stays", async () => {
+    const t = mount(botCard("hub-reviewer", "reviewer", { machine: STUDIO }));
+    t.status({ remoteBots: true, poolMain: { nodeId: STUDIO.nodeId, botId: "goat" }, poolOwner: owner(STUDIO.nodeId, "1") });
+    await t.send("Ready yet?");
+    expect(t.client.getSnapshot().outbox).toHaveLength(0);
+    expect(t.host.textContent).toContain(HUB_REFUSAL);
+    expect(editor?.getValue()).toContain("Ready yet?");
   });
 
   it("a bot the Hub's roster no longer holds sends nothing", async () => {

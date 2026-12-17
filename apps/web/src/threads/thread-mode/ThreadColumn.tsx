@@ -17,7 +17,7 @@ import { useClient, useHostSelector, useThread, useThreadView } from "../../host
 import { threadKey } from "../../host/threadIdentity.ts";
 import { splitPaneOwnsFind, useThreadFindShortcut } from "../threadFindShortcut.ts";
 import { botChatRows } from "../../bot-home/botChatRows.ts";
-import { poolMainReaderFor, threadSendTarget, usePoolMain } from "../../bot-home/poolMainBot.ts";
+import { poolMainReaderFor, sameSendTarget, threadSendTarget, usePoolMain } from "../../bot-home/poolMainBot.ts";
 import { collapseV1CapabilityContextForDraft, cardActiveRun, expandV1CapabilityChipsForSend, previewAnnotations, resetNewThreadWorkspace, reviewComments as lineComments, ThreadComputerUseStrip, useComposerAttachmentUploads, useFollowUpBehavior, useThreadRightPanel, useV1ComposerTriggers, useV1ThreadComposerState, V1Boundary, V1ComposerEditor, type V1ComposerEditorHandle, V1ComposerStashBadge, V1ComposerStashMenu, V1ComposerTriggerMenu, type V1DroppedThreadContextRef, V1ThreadComposer, V1ThreadComposerBannerStack, V1ThreadTimeline, writePersistedLastUsedModel } from "../../surfaces.ts";
 import { ComposerPrimaryActionButton } from "../../composer/ComposerPrimaryActionButton.tsx";
 import { useComposerLiveAction } from "../../voice/useComposerLiveAction.ts";
@@ -376,7 +376,9 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     }
     const target = hubSendTarget(card);
     if (!target) {
-      setComposerDraftFromTimeline(text);
+      // Joins what is already typed: the person's draft is never replaced.
+      const draft = (inputRef.current?.getValue() ?? "").trimEnd();
+      setComposerDraftFromTimeline(draft ? `${draft}\n${text}` : text);
       return;
     }
     client.sendMessage(target, text, followUpModeOf(card, { followUpBehavior, running }));
@@ -397,15 +399,21 @@ export function ThreadColumn({ card, cards, onStarted, onOpenThreadKey, onDelete
     // Lane C C5-3: the host takes nothing for a fenced thread; the text stays in the composer.
     if (target.fenced !== undefined && target.fenced !== null) { setError(FENCED_TEXT); return false; }
     if (modelChangePending(target.id)) return false;
-    // #6208: checked before an open approval is declined, and again after (the Hub can change meanwhile).
-    if (!hubSendTarget(target)) return false;
+    // #6208: the Hub tuple is pinned before an open approval is declined; if it moved meanwhile (another generation,
+    // roster or Hub), nothing goes out.
+    const pinned = hubSendTarget(target);
+    if (!pinned) return false;
     if (!(await dock.beforeSend(text))) return false;
     if (modelChangePending(target.id)) return false;
-    const sendTarget = hubSendTarget(target);
-    if (!sendTarget) return false;
+    const current = hubSendTarget(target);
+    if (!current) return false;
+    if (!sameSendTarget(pinned, current)) {
+      setError(webT("composer.hubBotUnavailable", undefined, locale));
+      return false;
+    }
     setError(null);
     client.sendMessage(
-      sendTarget,
+      pinned,
       text,
       followUpModeOf(target, {
         followUpBehavior,
