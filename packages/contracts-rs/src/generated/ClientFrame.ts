@@ -1586,4 +1586,18 @@ expectedQueueRevision?: number, } | { "type": "list_queued", reqId: string, clie
 /**
  * The epoch `afterSeq` belongs to; required with `afterSeq`.
  */
-epoch?: BoardEpoch, } | { "type": "unsubscribe_board", reqId: string, boardId: BoardId, } | { "type": "board_action", reqId: string, clientRequestId: string, action: BoardWsAction, };
+epoch?: BoardEpoch,
+/**
+ * The board's machine when its owner thread runs on another one (host status `remoteBoard`):
+ * this host forwards the watch there. Omitted for this host's own boards.
+ */
+machine?: MachineRef, } | { "type": "unsubscribe_board", reqId: string, boardId: BoardId,
+/**
+ * The machine the board was watched on (the subscribe's `machine`); omitted for this host.
+ */
+machine?: MachineRef, } | { "type": "board_action", reqId: string, clientRequestId: string, action: BoardWsAction,
+/**
+ * The board's machine when its owner thread runs on another one (host status `remoteBoard`):
+ * this host forwards the action there. Omitted for this host's own boards.
+ */
+machine?: MachineRef, };
