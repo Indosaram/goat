@@ -89,9 +89,14 @@ const ALLOW_RULES: &str = "mcp_goat_goat_describe=allow,todo=allow,tool_search=a
 pub(super) const GOAT_TOOL_NOTE: &str = "## GOAT tools in mhc
 Here GOAT's tools are `mcp_goat_goat_describe` (for `goat_describe`), `mcp_goat_goat_call` (for `goat_call`) and `mcp_goat_goat_screen_run` (for `screen.run`, when listed). There are no `goat_<resource>_<verb>` tools: call every other path with `mcp_goat_goat_call` `{path,args}`.";
 
-/// The `--append-system-prompt` value for mhc: the host's instructions, then [GOAT_TOOL_NOTE].
-pub(super) fn append_system_prompt(instructions: &str) -> String {
-    format!("{instructions}\n\n{GOAT_TOOL_NOTE}")
+/// The `--append-system-prompt` value for mhc: the host's instructions, if any, then
+/// [GOAT_TOOL_NOTE]. GOAT's MCP server is attached to every mhc session, so without host
+/// instructions the note alone is the value.
+pub(super) fn append_system_prompt(instructions: Option<&str>) -> String {
+    match instructions {
+        Some(instructions) => format!("{instructions}\n\n{GOAT_TOOL_NOTE}"),
+        None => GOAT_TOOL_NOTE.to_owned(),
+    }
 }
 
 /// Plan mode never edits or runs commands; mhc's `edit` permission covers edit, write,

@@ -1,7 +1,7 @@
 //! The mhc launch profile: GOAT's MCP server and permissions reach mhc through its own flags, and
 //! the Pi and OmO launches stay as they were.
 use super::mhc::{
-    append_system_prompt, mcp_config, merge_exclude_tools, permission_args,
+    GOAT_TOOL_NOTE, append_system_prompt, mcp_config, merge_exclude_tools, permission_args,
     reject_reserved_launch_args,
 };
 use super::{PiFactory, PiProfile, resolve_launch_args};
@@ -199,7 +199,7 @@ async fn mhc_full_access_argv_has_one_permission_preset_rule_and_exclusion() {
     let handle = start(&path, PiProfile::Mhc, |_| {}).await.unwrap();
     let argv = recorded_argv(&path);
     let config_path = value_after(&argv, "--mcp-config").to_owned();
-    let prompt = append_system_prompt("fixture-instructions");
+    let prompt = append_system_prompt(Some("fixture-instructions"));
 
     assert_eq!(
         argv,
@@ -250,6 +250,34 @@ async fn mhc_instructions_name_goat_tools_by_their_mhc_names() {
         assert!(prompt.contains(&format!("`{name}`")), "{name} not in {prompt}");
     }
     handle.session.shutdown().await;
+}
+
+/// GOAT's MCP server is attached to every mhc session, so mhc gets the note naming GOAT's tools
+/// even when the host sends no instructions or an empty prompt.
+#[tokio::test]
+async fn mhc_without_host_instructions_gets_the_goat_tool_note_alone() {
+    for instructions in [
+        None,
+        Some(Instructions {
+            append_system_prompt: Some(String::new()),
+            first_message_preamble: None,
+        }),
+    ] {
+        let path = CliPath::new("mhc", &[RECORDING]);
+        let handle = start(&path, PiProfile::Mhc, |spec| spec.instructions = instructions)
+            .await
+            .unwrap();
+        let argv = recorded_argv(&path);
+
+        assert_eq!(
+            argv.iter()
+                .filter(|arg| *arg == "--append-system-prompt")
+                .count(),
+            1
+        );
+        assert_eq!(value_after(&argv, "--append-system-prompt"), GOAT_TOOL_NOTE);
+        handle.session.shutdown().await;
+    }
 }
 
 #[tokio::test]

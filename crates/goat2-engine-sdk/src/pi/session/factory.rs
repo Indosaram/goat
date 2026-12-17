@@ -245,23 +245,20 @@ impl EngineFactory for PiFactory {
             .await?;
         let skill_args = collect_pi_skill_args(&spec.skills, &args);
         launch.args.extend(args.into_iter().map(Into::into));
-        let has_host_instructions = spec
+        let host_instructions = spec
             .instructions
             .as_ref()
             .and_then(|i| i.append_system_prompt.as_deref())
-            .is_some_and(|p| !p.is_empty());
-        if let Some(prompt) = spec
-            .instructions
-            .as_ref()
-            .and_then(|i| i.append_system_prompt.as_ref())
-            .filter(|p| !p.is_empty())
-        {
-            // GOAT's instructions name its tools as GOAT serves them; mhc lists them prefixed.
-            let prompt = if self.profile == PiProfile::Mhc {
-                crate::pi::mhc::append_system_prompt(prompt)
-            } else {
-                prompt.clone()
-            };
+            .filter(|p| !p.is_empty());
+        let has_host_instructions = host_instructions.is_some();
+        // GOAT's instructions name its tools as GOAT serves them and mhc lists them prefixed, so
+        // every mhc session gets the note naming them, alone when the host sent no instructions.
+        let append_prompt = if self.profile == PiProfile::Mhc {
+            Some(crate::pi::mhc::append_system_prompt(host_instructions))
+        } else {
+            host_instructions.map(str::to_owned)
+        };
+        if let Some(prompt) = append_prompt {
             launch
                 .args
                 .extend(["--append-system-prompt".into(), prompt.into()]);
