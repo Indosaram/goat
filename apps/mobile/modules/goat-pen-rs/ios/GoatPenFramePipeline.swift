@@ -55,7 +55,7 @@ public final class GoatPenFramePipeline: SuspensionParticipant, @unchecked Senda
       let mayBeFleet =
         text.contains("\"fleet_delta\"")
         || text.contains("\"fleet_summary\"")
-        || (text.contains("\\u") && (text.contains("\"type\"") || text.contains("\\u0074")))
+        || text.contains("\\u")
       if mayBeFleet {
         let projector = projectorOnQueue(key: key)
         let outcome = projector.applyFrameJson(frameJson: text)

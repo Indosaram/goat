@@ -136,13 +136,19 @@ extension SmokeMain {
     pipeline.flushSocket(socketId: "s-bin", generation: 4)
     expect(capture.batchCount() == beforeBin + 2, "flushSocket emitted buffered text before binary")
 
-    // Escaped \u0066leet_delta does not bypass the fleet projector prefilter.
+    // Mixed-escaped {"t\u0079pe":"\u0066leet_delta"} rename B -> plain restore A must NOT suppress A.
     clock.advance(100)
     let beforeEsc = capture.batchCount()
-    let escapedHb = "{\"type\":\"\\u0066leet_delta\",\"subId\":\"sub-f\",\"seq\":101,\"updated\":[\(machineJson(0, running: 1, lastSeen: "2026-12-17T00:09:00Z"))]}"
-    pipeline.enqueueText(socketId: "s-hub", generation: 1, text: escapedHb)
+    let escapedRename = "{\"t\\u0079pe\":\"\\u0066leet_delta\",\"subId\":\"sub-f\",\"seq\":101,\"updated\":[{\"machine\":{\"nodeId\":\"node-00\",\"name\":\"Renamed B\"},\"state\":\"online\",\"running\":1,\"waiting\":0}]}"
+    pipeline.enqueueText(socketId: "s-hub", generation: 1, text: escapedRename)
     pipeline.flushAllNow()
-    expect(capture.batchCount() == beforeEsc, "escaped heartbeat fleet_delta suppressed")
+    expect(capture.batchCount() == beforeEsc + 1, "mixed-escaped fleet_delta rename forwarded")
+    clock.advance(100)
+    let beforeRestore = capture.batchCount()
+    let restoreA = "{\"type\":\"fleet_delta\",\"subId\":\"sub-f\",\"seq\":102,\"updated\":[\(machineJson(0, running: 1, lastSeen: "2026-12-17T00:09:00Z"))]}"
+    pipeline.enqueueText(socketId: "s-hub", generation: 1, text: restoreA)
+    pipeline.flushAllNow()
+    expect(capture.batchCount() == beforeRestore + 1, "restore A after mixed-escaped rename B was NOT suppressed")
 
     // NativeSuspension background entry flushes pending frames, stays quiescent, and never re-arms timers in background.
     clock.advance(100)

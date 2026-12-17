@@ -368,7 +368,7 @@ fn fleet_bypass_on_oversized_or_malformed_frame_resets_projector_so_restore_is_n
 }
 
 #[test]
-fn filtered_fleet_delta_preserves_leading_type_and_handles_escaped_type() {
+fn filtered_fleet_delta_filters_unchanged_and_handles_escaped_type() {
     let h = FleetProjectorHandle::new();
     let summary = r#"{"type":"fleet_summary","subId":"sub-1","machines":[{"machine":{"nodeId":"n1","name":"A"},"state":"online","running":1},{"machine":{"nodeId":"n2","name":"B"},"state":"online","running":0}]}"#;
     assert!(h.apply_frame_json(summary.into()).handled);

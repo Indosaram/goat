@@ -42,7 +42,7 @@ internal class GoatPenFramePipeline(
       val mayBeFleet =
         text.contains("\"fleet_delta\"") ||
         text.contains("\"fleet_summary\"") ||
-        (text.contains("\\u") && (text.contains("\"type\"") || text.contains("\\u0074")))
+        text.contains("\\u")
       val outbound = if (mayBeFleet) {
         val projector = projectorLocked(projectorKey(socketId, generation))
         val outcome = projector.applyFrameJson(text)

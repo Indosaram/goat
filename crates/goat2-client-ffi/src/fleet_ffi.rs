@@ -50,8 +50,7 @@ impl Write for Digest {
     }
 }
 
-// Stream canonical sorted-key JSON into FNV-1a without mutating or reallocating the source Value
-// (keeping original key order such as leading `"type"` when `filter_updates` re-serializes).
+// Stream canonical sorted-key JSON into FNV-1a without mutating or reallocating the source Value.
 fn hash_canonical(digest: &mut Digest, value: &Value) -> Option<()> {
     match value {
         Value::Object(map) => {
