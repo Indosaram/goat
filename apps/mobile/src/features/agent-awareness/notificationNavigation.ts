@@ -5,7 +5,7 @@ import { EnvironmentId } from "@goat2/contracts";
 import { type ChannelAttentionTarget } from "@goat2/contracts/channel-bot-attention";
 import { channelEnvironment } from "../../state/channels";
 import { environmentCatalog } from "../../connection/catalog";
-import { environmentPresentations } from "../../state/presentation";
+import { connectedEnvironmentIdsAtom, environmentPresentations } from "../../state/presentation";
 import { AsyncResult, Atom } from "effect/reactivity";
 import { resolveMobileBotAttentionLink } from "./goatBotAttentionLink";
 import { startMobileBotAttention } from "./goatBotLocalAlerts";
@@ -83,6 +83,8 @@ export function useAgentNotificationNavigation(
   }, [pathname, navigationState]);
 
   const lastSentPresenceRef = useRef<Map<EnvironmentId, string>>(new Map());
+  const inFlightPresenceRef = useRef<Map<EnvironmentId, string>>(new Map());
+  const presenceAttemptGenRef = useRef<Map<EnvironmentId, number>>(new Map());
   const emitPresenceRef = useRef<((appActive: boolean) => void) | null>(null);
 
   useEffect(() => {
@@ -97,9 +99,13 @@ export function useAgentNotificationNavigation(
         live?.confirmed && !live.muted ? live.target.environmentId : undefined;
       const currentThread = threadOnScreenWith(deepLinkOnScreen.current);
       const lastSent = lastSentPresenceRef.current;
+      const inFlight = inFlightPresenceRef.current;
+      const attemptGen = presenceAttemptGenRef.current;
       for (const environmentId of lastSent.keys()) {
         if (!catalog.entries.has(environmentId)) {
           lastSent.delete(environmentId);
+          inFlight.delete(environmentId);
+          attemptGen.delete(environmentId);
         }
       }
       for (const environmentId of catalog.entries.keys()) {
@@ -108,6 +114,8 @@ export function useAgentNotificationNavigation(
         )?.connection.phase;
         if (phase !== "connected") {
           lastSent.delete(environmentId);
+          inFlight.delete(environmentId);
+          attemptGen.set(environmentId, (attemptGen.get(environmentId) ?? 0) + 1);
           continue;
         }
         const payload = buildMobilePresencePayload({
@@ -118,13 +126,39 @@ export function useAgentNotificationNavigation(
           onInboxScreen,
         });
         const key = `${payload.focused ? "1" : "0"}\0${payload.activeThreadIds.join(",")}\0${payload.viewingInbox ? "1" : "0"}\0${payload.voiceActive ? "1" : "0"}`;
-        if (lastSent.get(environmentId) === key) continue;
-        lastSent.set(environmentId, key);
-        void sendPresence({ environmentId, input: payload });
+        if (lastSent.get(environmentId) === key || inFlight.get(environmentId) === key) continue;
+        const gen = (attemptGen.get(environmentId) ?? 0) + 1;
+        attemptGen.set(environmentId, gen);
+        inFlight.set(environmentId, key);
+        void sendPresence({ environmentId, input: payload }).then((result) => {
+          if (attemptGen.get(environmentId) !== gen) return;
+          if (inFlight.get(environmentId) === key) inFlight.delete(environmentId);
+          if (AsyncResult.isSuccess(result) && result.value !== null) {
+            lastSent.set(environmentId, key);
+          }
+        });
       }
     };
     emitPresenceRef.current = emitPresence;
     emitPresence(AppState.currentState === "active");
+    const unsubscribeConnected = registry.subscribe(
+      connectedEnvironmentIdsAtom,
+      (connectedIds) => {
+        const connectedSet = new Set(connectedIds);
+        const lastSent = lastSentPresenceRef.current;
+        const inFlight = inFlightPresenceRef.current;
+        const attemptGen = presenceAttemptGenRef.current;
+        for (const environmentId of [...lastSent.keys(), ...inFlight.keys()]) {
+          if (!connectedSet.has(environmentId)) {
+            lastSent.delete(environmentId);
+            inFlight.delete(environmentId);
+            attemptGen.set(environmentId, (attemptGen.get(environmentId) ?? 0) + 1);
+          }
+        }
+        emitPresence(AppState.currentState === "active");
+      },
+      { immediate: false },
+    );
     const appStateSub = AppState.addEventListener("change", (nextState) => {
       emitPresence(nextState === "active");
     });
@@ -151,6 +185,7 @@ export function useAgentNotificationNavigation(
     });
     return () => {
       emitPresenceRef.current = null;
+      unsubscribeConnected();
       appStateSub.remove();
       stopVoice();
       stopBotChat();
@@ -176,12 +211,17 @@ export function useAgentNotificationNavigation(
   // oxlint-disable-next-line goat/react-effect-budget -- Keep one cross-device dismissal, silent push, and badge sync coordinator mounted for the app session.
   useEffect(
     () =>
-      startMobileNotificationDismissSync(registry, () => ({
-        threadOnScreen: threadOnScreenWith(deepLinkOnScreen.current),
-        onInboxScreen:
-          routeKindRef.current === "decisions" ||
-          (routeKindRef.current === "home" && isHomeInboxTabActive()),
-      })),
+      startMobileNotificationDismissSync(registry, () => {
+        const live = currentLiveCall();
+        return {
+          threadOnScreen: threadOnScreenWith(deepLinkOnScreen.current),
+          onInboxScreen:
+            routeKindRef.current === "decisions" ||
+            (routeKindRef.current === "home" && isHomeInboxTabActive()),
+          liveEnvironmentId:
+            live?.confirmed && !live.muted ? live.target.environmentId : undefined,
+        };
+      }),
     [registry],
   );
 

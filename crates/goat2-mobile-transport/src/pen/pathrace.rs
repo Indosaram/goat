@@ -248,6 +248,18 @@ impl RelayWinnerCache {
         guard.set.clear();
         guard.order.clear();
     }
+
+    /// Returns a detached read-only snapshot so background refresh races reuse relay-winner
+    /// history without ever mutating the live cache after a concurrent roaming/unpair `forget`.
+    pub fn snapshot(&self) -> Self {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        Self {
+            inner: Arc::new(Mutex::new(RelayWinnerInner {
+                set: guard.set.clone(),
+                order: guard.order.clone(),
+            })),
+        }
+    }
 }
 
 /// Identity- and epoch-bound direct-address cache (`pen/mobile/direct_addrs.go:403-515`).

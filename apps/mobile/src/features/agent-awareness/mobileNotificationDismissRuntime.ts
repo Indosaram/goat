@@ -27,6 +27,7 @@ import {
 export interface MobilePresenceViewState {
   readonly threadOnScreen: string | null;
   readonly onInboxScreen: boolean;
+  readonly liveEnvironmentId?: EnvironmentId | undefined;
 }
 
 type DynamicNotificationsClient = Record<
@@ -119,6 +120,7 @@ export function startMobileNotificationDismissSync(
   const readPresenceInput = (environmentId: EnvironmentId, appActive: boolean): Goat2MobilePresenceInput => {
     const view = readViewState();
     return buildMobilePresencePayload({
+      liveEnvironmentId: view.liveEnvironmentId,
       environmentId,
       appActive,
       threadOnScreen: view.threadOnScreen,
@@ -186,10 +188,12 @@ export function startMobileNotificationDismissSync(
     });
   };
 
-  // Coalesce bursty shell/decision/catalog updates before rebuilding O(T) thread maps
-  // and invoking native getPresentedNotificationsAsync().
+  // Invalidate any in-flight native scan synchronously on state changes so a superseded
+  // snapshot can never dismiss a newly opened request, while coalescing native IPC calls.
   const scheduleAuthoritativeSync = () => {
-    if (disposed || syncTimer !== null) return;
+    if (disposed) return;
+    coordinator.invalidateAuthoritative();
+    if (syncTimer !== null) return;
     syncTimer = setTimeout(() => {
       syncTimer = null;
       syncAuthoritativeNow();
@@ -309,8 +313,18 @@ export function startMobileNotificationDismissSync(
     { immediate: true },
   );
 
+  // Track feed identity/completeness and shell readiness ONLY for connected environments
+  // (bounded by MAX_ACTIVE_MOBILE_SOCKETS), without mounting per-env watchers on sleeping peers.
+  const connectedAuthoritativeInputsAtom = Atom.make((get) => {
+    const connectedIds = get(connectedEnvironmentIdsAtom);
+    return connectedIds.map((envId) => ({
+      envId,
+      feed: get(serverEnvironment.decisionFeed(envId)),
+      shellStatus: get(environmentShell.stateValueAtom(envId)).status,
+    }));
+  });
   const unsubscribeConnected = registry.subscribe(
-    connectedEnvironmentIdsAtom,
+    connectedAuthoritativeInputsAtom,
     () => scheduleAuthoritativeSync(),
     { immediate: false },
   );

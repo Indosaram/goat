@@ -302,6 +302,7 @@ export interface MobileNotificationDismissCoordinator {
     sessionEpoch?: number,
   ): Promise<boolean>;
   handleSilentDismissPush(notificationOrData: PresentedNotificationLike | Record<string, unknown>): Promise<boolean>;
+  invalidateAuthoritative(): void;
   syncAuthoritativeState(input: AuthoritativeStateInput): Promise<void>;
 }
 
@@ -793,12 +794,17 @@ export function createMobileNotificationDismissCoordinator(
     });
   };
 
+  const invalidateAuthoritative = () => {
+    authoritativeSyncGen += 1;
+  };
+
   return {
     setPairedEnvironments,
     setEnvironmentConnected,
     resetEnvironmentSession,
     handleWsDismissal,
     handleSilentDismissPush,
+    invalidateAuthoritative,
     syncAuthoritativeState,
   };
 }

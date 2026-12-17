@@ -1109,6 +1109,7 @@ pub async fn fetch_direct_answer(
         let spec = PenSession::Addrs
             .spec(opts.channel, &opts.node_id, &opts.remote_noise_pub)
             .ok()?;
+        let readonly_winners = winners.snapshot();
         let PenDialed {
             mut link,
             mut session,
@@ -1116,7 +1117,7 @@ pub async fn fetch_direct_answer(
         } = dial_session_inner(
             opts,
             identity,
-            winners,
+            &readonly_winners,
             cached,
             &AtomicBool::new(false),
             spec,
@@ -2333,6 +2334,7 @@ fn parse_dns_response_ips(pkt: &[u8], query: &[u8]) -> Option<DnsAnswer> {
         return None;
     }
     let mut ips = Vec::new();
+    let mut class_mismatch = false;
     let split = query.len() - 4;
     for _ in 0..u16::from_be_bytes([pkt[6], pkt[7]]) {
         let owner = dns_name(pkt, &mut off)?;
@@ -2351,11 +2353,15 @@ fn parse_dns_response_ips(pkt: &[u8], query: &[u8]) -> Option<DnsAnswer> {
             return Some(DnsAnswer::OutsideTailnet);
         }
         if hdr[2..4] != [0, 1] {
-            return None;
+            class_mismatch = true;
+            continue;
         }
         if owner.eq_ignore_ascii_case(&query[12..split]) && hdr[..2] == query[split..split + 2] {
             ips.push(ip);
         }
+    }
+    if class_mismatch {
+        return None;
     }
     Some(DnsAnswer::Addresses(ips))
 }

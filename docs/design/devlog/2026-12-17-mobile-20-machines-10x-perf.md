@@ -29,10 +29,10 @@ Connecting 20–30+ machines (including headless remote Cloud Compute VMs over r
 ## Wave 1 Changes
 
 - **Rust (`crates/goat2-client-core`, `crates/goat2-mobile-transport`, `crates/goat2-client-ffi`):**
-  - Added `CoalescedFrameBatcher` (`src/batcher.rs`, per-`(socket_id, generation)` bounded FIFO batching with immediate control-frame barrier flush) and `FleetDeltaProjector` (`src/fleet_projector.rs`, keyed dirty-bitmask delta projector suppressing no-op deltas) with 25-machine and 1,000-frame tests (`tests/mobile_20_machines_perf.rs`).
-  - Raised `DirectAddrCache` `CACHE_NODES` `32 → 256` (`pathrace.rs`); preserved valid IPv4 answers in `resolve_magicdns_quad100`; passed shared `RelayWinnerCache` into `fetch_direct_answer` via internal FFI call sites (`pen_transport_ffi.rs`, `pen_direct_hints_ffi.rs`, zero ABI change); cached Android `rustls::ClientConfig` via `OnceLock`; aligned outer `"ping"` intervals onto one shared monotonic grid with `MissedTickBehavior::Skip` (relay idle timeout resets only on text `"ping"`, so per-link pings are preserved and aligned).
+  - Added isolated core building blocks `CoalescedFrameBatcher` (`src/batcher.rs`, per-`(socket_id, generation)` bounded FIFO batching with immediate control-frame barrier flush) and `FleetDeltaProjector` (`src/fleet_projector.rs`, keyed dirty-bitmask delta projector suppressing no-op deltas) with 25-machine and 1,000-frame tests (`tests/mobile_20_machines_perf.rs`); native/FFI wiring lands in Wave 2.
+  - Raised `DirectAddrCache` `CACHE_NODES` `32 → 256` (`pathrace.rs`); preserved valid IPv4 answers in `resolve_magicdns_quad100` while still poisoning on non-tailnet records even after class-mismatch records; passed a detached read-only `RelayWinnerCache::snapshot()` into `fetch_direct_answer` via internal FFI call sites (`pen_transport_ffi.rs`, `pen_direct_hints_ffi.rs`, zero ABI change); cached Android `rustls::ClientConfig` via `OnceLock`; aligned outer `"ping"` intervals onto one shared monotonic grid with `MissedTickBehavior::Skip` (relay idle timeout resets only on text `"ping"`, so per-link pings are preserved and aligned).
 - **Go (`pen/mobile/` — minimal bug fixes aligned with Go→Rust Phase 1 consolidation):**
-  - Raised `directCacheMaxNodes` `32 → 256` and added relay-win empty-answer cooldown backoff (`direct_addrs.go`, `direct_addrs_share.go`).
+  - Raised in-memory `directCacheMaxNodes` `32 → 256` while capping durable v1 JSON persistence at the 32 newest entries (`directCachePersistMaxNodes = 32`) for clean rollback safety, added relay-win empty-answer cooldown backoff, and dropped stale raced candidates before the cooling check (`direct_addrs.go`, `direct_addrs_share.go`).
   - Raised `accountRoomMaxEarlyFrames` `64 → 256`, cached `cipher.AEAD` per key, and coalesced `earlyFrames` replay into a single `snapshotJSONLocked()` + `emitPresence` call (`account_room.go`).
 - **Shared TS (`packages/goat2-client`, `packages/client-runtime`):**
   - Incremental structural-sharing `FleetSummaryState` (`fleet.ts`).
@@ -40,9 +40,11 @@ Connecting 20–30+ machines (including headless remote Cloud Compute VMs over r
   - Fixed demand-gating and broadcast storms in `hubProxyDiscovery.ts`, `registry.ts`, and `supervisor.ts`.
   - Batched `dirtyLauncherChange` out of `takeCards` loop, skipped empty `cards_caught_up` map clones and zero-touch `inbox` flushes (`shellMethod.ts`, `shellLive.ts`); replaced `Schema.toEquivalence` with structural equality in `shellReducer.ts`; stabilized `markedUnreadCompletionAt` value churn while preserving set↔unset transitions and hoisted `subagentChildrenByParentAtom` (`threadShell.ts`); memoized `connectedAtom` and used `Set` in `decisionInbox.ts`; replaced `O(N²)` `.find()` with `Map` in `state/fleet.ts`.
 - **Mobile (`apps/mobile/src/`):**
-  - Raised `FOREGROUND_WAKE_WATCH_INTERVAL_MS` `2_000 → 5_000`; gated `setMobileFleetHidden` to `background`/`active` (`platform.ts`); transition-only immediate flush + cached handle in `penLiveActivityBridge.ts`; 250 ms coalesced authoritative sync + dropped redundant 2N feed/shell watchers in `mobileNotificationDismissRuntime.ts`; decoupled static lifecycle effect and per-env presence diffing in `notificationNavigation.ts`; diffed presence + `background`-only Account Room pause + zero-alloc UTF-8 sizing in `mobileCloudSession.ts`; empty short-circuit in `composer-attachment-uploads.ts`; memoized `permissionUpdateNotice.ts`; `quietThreadShellsAtom` in `state/fleet.ts`; L0 KV read cache + single-statement `flushBatchSync` in `hot-shell-store.ts` / `cursor-persistence.ts`; `<= 100` cold-index fast path + `over-cap` latch in `connection/runtime.ts`.
+  - Raised `FOREGROUND_WAKE_WATCH_INTERVAL_MS` `2_000 → 5_000`; gated `setMobileFleetHidden` to `background`/`active` (`platform.ts`); transition-only immediate flush + cached handle + consistent `lastSubmittedUrgentKey` updates on every submission in `penLiveActivityBridge.ts`; synchronous in-flight scan invalidation + 250 ms coalesced authoritative sync + connected-only feed/shell readiness atom in `mobileNotificationDismissRuntime.ts` / `notificationDismissSync.ts`; decoupled static lifecycle effect, settled-only per-env presence diffing, and reconnect/voice presence resync in `notificationNavigation.ts`; diffed presence + `background`-only Account Room pause + zero-alloc UTF-8 sizing in `mobileCloudSession.ts`; empty short-circuit in `composer-attachment-uploads.ts`; memoized `permissionUpdateNotice.ts`; `quietThreadShellsAtom` in `state/fleet.ts`; byte-bounded/epoch-fenced L0 KV read cache + single-statement `flushBatchSync` forwarded through `defaultHotShellKvStore` and `createCoalescedHotShellKvStore` in `hot-shell-store.ts` / `cursor-persistence.ts`; `<= 100` cold-index fast path + cooldown-bounded `over-cap` latch in `connection/runtime.ts`.
 
-## Measured Before vs After (N = 25 Mixed CC Machines)
+## Measured Before vs After (N = 25 Mixed Remote Machines)
+
+### Wired Wave 1 Production Paths
 
 | Metric | Before (`e75a058c83d`) | After (Wave 1) | Improvement |
 |---|---:|---:|---:|
@@ -51,12 +53,18 @@ Connecting 20–30+ machines (including headless remote Cloud Compute VMs over r
 | Unanswered-request watchdog cadence (mobile 45 s) | 17.1/min (3.5 s) | **1.9/min** (31.5 s) | **9×** |
 | Foreground wake-watch timer cadence | 30/min (2 s) | **12/min** (5 s) | **2.5×** |
 | Live Activity native reads / updates (20 ticks / 10 s w/ completed row) | 40 reads / 20 updates | **5 reads / 5 updates** | **8× reads / 4× updates** |
-| SQLite sync flush (25 dirty keys) & warm reads (50 reads) | 25 `runSync` / 50 SELECTs | **1 `runSync` / 0 SELECTs** | **25× writes / 100% cache hit** |
+| Production `defaultHotShellKvStore` sync flush (25 dirty keys) & warm reads (50 reads) | 25 `runSync` / 50 SELECTs | **1 `runSync` / 0 SELECTs** | **25× writes / 100% cache hit** |
+| Go `AccountRoomSub` replay (30 / 100 / 256 early frames) | 30 emits (465 records) / loop @ 64 | **1 emit** / stable @ 256 | **30×–256×** |
+
+### Isolated Rust Core Components (Wired to Native/FFI in Wave 2)
+
+| Component Benchmark | Unbatched / Unprojected Baseline | Wave 1 Core Component | Improvement |
+|---|---:|---:|---:|
 | Rust `CoalescedFrameBatcher` (1,000 streaming frames) | 1,000 callbacks | **16 batches** | **62.5×** |
 | Rust `FleetDeltaProjector` (25 machines, 100 deltas + 50 no-ops) | 2,500 projections | **100 dirty / 0 no-op** | **25×** |
-| Go `AccountRoomSub` replay (30 / 100 / 256 early frames) | 30 emits (465 records) / loop @ 64 | **1 emit** / stable @ 256 | **30×–256×** |
 
 ## Verification & Open Gaps
 
-- Verified fresh on final head: `cargo test --locked -p goat2-client-core -p goat2-mobile-transport`, `cargo test --locked -p goat2-client-ffi --test raw_ingress --test pen_transport_ffi`, `(cd pen && go test ./mobile/...)`, `@goat2/client` (268 files / 2,552 tests), `@goat2/client-runtime` (418 files / 5,048 tests), `apps/mobile` targeted + `mobile-20-machines-bench.test.ts` + `fleet-perf.test.tsx` + `hermesRuntimeSafety.test.ts` + `reactCompilerCoverage.test.ts` (2,118/2,118), `typecheck` across `@goat2/client`, `@goat2/client-runtime`, `@goat/mobile`, `oxlint` (0 warnings / 0 errors), `pnpm check:ratchets`, `scripts/check-discipline.ts`, and Dual Independent Review (Astra 6.3 + Fable 5.2).
-- `NOT RUN:` physical iOS/Android device energy/MetricKit profiling, iOS/Android Release Hermes simulator boot/screenshot (local commit only; not pushed or opened as a PR per lane instructions; required before any `apps/mobile` PR opens), full 1,100-file mobile test suite, and Wave 2 UniFFI/native bridge activation (sequenced with Go→Rust Phase 1 consolidation lanes `L1-A/B` and `L1-C/D`).
+- Verified fresh on final local head: `cargo test --locked -p goat2-client-core -p goat2-mobile-transport`, `cargo test --locked -p goat2-client-ffi --test raw_ingress --test pen_transport_ffi`, `(cd pen && go test ./mobile/...)`, `@goat2/client` (`src/fleet.test.ts`), `@goat2/client-runtime` targeted suite, `apps/mobile` targeted + `mobile-20-machines-bench.test.ts` + `fleet-perf.test.tsx` + `mobileNotificationDismissRuntime.test.ts` + `hermesRuntimeSafety.test.ts` + `reactCompilerCoverage.test.ts` (2,118/2,118), `typecheck` across `@goat2/client`, `@goat2/client-runtime`, `@goat/mobile`, `oxlint` (0 warnings / 0 errors), `pnpm check:ratchets`, `scripts/check-discipline.ts`.
+- Independent review: Round 1 found 0 P0 / 3 P1 (`mobileNotificationDismissRuntime` invalidation/feed-shell freshness, `direct_addrs.go` durable v1 32-node rollback cap, `defaultHotShellKvStore.flushBatchSync` forwarding + L0 byte/epoch fencing) and P2s; all fixed and re-verified in Round 2 (pending final Round 2 sign-off).
+- `NOT RUN:` physical iOS/Android device energy/MetricKit profiling, Android cross-compile (`OnceLock` `rustls::ClientConfig` path), iOS/Android Release Hermes simulator boot/screenshot (local commit only; not pushed or opened as a PR; required before any `apps/mobile` PR opens), full 1,100-file mobile test suite, and Wave 2 UniFFI/native bridge activation (sequenced with Go→Rust Phase 1 consolidation).

@@ -171,12 +171,20 @@ export function createCoalescedHotShellKvStore(
       coalesced.clearPending();
       underlying.clearAllSync();
     },
-    ...(underlying.flushBatchSync !== undefined
-      ? { flushBatchSync: (entries) => underlying.flushBatchSync?.(entries) }
-      : {}),
-    ...(underlying.flushBatchAsync !== undefined
-      ? { flushBatchAsync: (entries) => underlying.flushBatchAsync?.(entries) ?? Promise.resolve() }
-      : {}),
+    flushBatchSync: (entries) => {
+      for (const [key, value] of entries) {
+        if (value === null) coalesced.deleteKey(key);
+        else coalesced.setString(key, value);
+      }
+      coalesced.flushSync();
+    },
+    flushBatchAsync: async (entries) => {
+      for (const [key, value] of entries) {
+        if (value === null) coalesced.deleteKey(key);
+        else coalesced.setString(key, value);
+      }
+      await coalesced.flushAsync();
+    },
   };
 }
 

@@ -22,8 +22,11 @@ import (
 const (
 	// directCacheTTL is how long a node's answer stays usable without a new one.
 	directCacheTTL = 7 * 24 * time.Hour
-	// directCacheMaxNodes bounds the cache; the entry fetched longest ago leaves first.
+	// directCacheMaxNodes bounds the in-memory cache; the entry fetched longest ago leaves first.
 	directCacheMaxNodes = 256
+	// directCachePersistMaxNodes bounds the durable v1 file so older 32-cap readers never evict
+	// surplus entries in memory only (which could resurrect a forgotten node across a rollback/upgrade).
+	directCachePersistMaxNodes = 32
 	// Only a successful, authenticated empty answer earns this longer gap.
 	directEmptyCooldown = 5 * time.Minute
 	// directRefreshGap is the least time between two asks of one node (a burst of opens asks once).
@@ -327,16 +330,29 @@ func (c *DirectAddrCache) touchLocked(nodeID string) {
 }
 
 // encodeLocked is the file's content for the entries (nil: remove the file).
+// Durable v1 files keep at most directCachePersistMaxNodes newest entries for rollback safety.
 func (c *DirectAddrCache) encodeLocked() ([]byte, error) {
 	if len(c.entries) == 0 {
 		return nil, nil
 	}
-	f := directFile{V: 1}
+	nodes := make([]directEntry, 0, len(c.entries))
 	for _, e := range c.entries {
-		f.Nodes = append(f.Nodes, e)
+		nodes = append(nodes, e)
 	}
-	slices.SortFunc(f.Nodes, func(a, b directEntry) int { return strings.Compare(a.Node, b.Node) })
-	return json.Marshal(f)
+	if len(nodes) > directCachePersistMaxNodes {
+		slices.SortFunc(nodes, func(a, b directEntry) int {
+			if a.At != b.At {
+				if a.At > b.At {
+					return -1
+				}
+				return 1
+			}
+			return strings.Compare(a.Node, b.Node)
+		})
+		nodes = nodes[:directCachePersistMaxNodes]
+	}
+	slices.SortFunc(nodes, func(a, b directEntry) int { return strings.Compare(a.Node, b.Node) })
+	return json.Marshal(directFile{V: 1, Nodes: nodes})
 }
 
 // evictAndMarkLocked drops expired entries and returns the change for the file when that dropped anything.

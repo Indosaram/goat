@@ -199,6 +199,20 @@ describe("createCoalescedCursorKvStore", () => {
     expect(memory.getStringSync("k1")).toBe("v2");
     expect(cursors.getStringSync("k1")).toBe("v2");
   });
+
+  it("routes createCoalescedHotShellKvStore.flushBatchSync through the coalesced dirty map so reads stay consistent", async () => {
+    const { createCoalescedHotShellKvStore } = await import("./cursor-persistence");
+    const memory = createMemoryKvBackend();
+    const cursors = createCoalescedCursorKvStore(memory, { debounceMs: 500 });
+    const wrapped = createCoalescedHotShellKvStore(cursors, memory);
+
+    wrapped.setStringSync("k1", "stale-dirty");
+    wrapped.flushBatchSync?.([["k1", "fresh-batch"], ["k2", "v2"]]);
+    expect(wrapped.getStringSync("k1")).toBe("fresh-batch");
+    expect(wrapped.getStringSync("k2")).toBe("v2");
+    expect(memory.getStringSync("k1")).toBe("fresh-batch");
+    expect(cursors.pendingCount()).toBe(0);
+  });
 });
 
 it("flushes writes made by background hooks synchronously", async () => {

@@ -6,16 +6,21 @@ import * as Duration from "effect/Duration";
 import { unansweredRequestCheckInterval } from "../../../../packages/client-runtime/src/connection/connectedLease.ts";
 import { createPenLiveActivityBridge } from "../features/agent-awareness/penLiveActivityBridge";
 import type { AgentActivityProps } from "../widgets/AgentActivity";
-import { createSqliteSyncKvBackend, type SyncSqliteDatabaseLike } from "../persistence/hot-shell-store";
+import {
+  createSqliteSyncKvBackend,
+  defaultHotShellKvStore,
+  resetHotShellStoreForTests,
+  type SyncSqliteDatabaseLike,
+} from "../persistence/hot-shell-store";
 import { FOREGROUND_WAKE_WATCH_INTERVAL_MS } from "./app-state-wakeups";
-import { createCoalescedCursorKvStore } from "./cursor-persistence";
+import { defaultCoalescedCursorStore, flushGoat2CursorPersistenceSync } from "./cursor-persistence";
 
 function makeSummary(index: number, overrides: Partial<FleetMachineSummary> = {}): FleetMachineSummary {
-  const nodeId = `pen-cc-${String(index).padStart(2, "0")}`;
+  const nodeId = `node-${String(index).padStart(2, "0")}`;
   return {
     machine: {
       nodeId,
-      name: `Cloud Compute ${index}`,
+      name: `Remote Node ${index}`,
     },
     state: index < 15 ? "online" : "offline",
     running: index < 12 ? 1 : 0,
@@ -24,7 +29,7 @@ function makeSummary(index: number, overrides: Partial<FleetMachineSummary> = {}
   } as FleetMachineSummary;
 }
 
-describe("25-machine mixed CC stress benchmark (Before/After quantitative suite)", () => {
+describe("25-machine mixed fleet stress benchmark (Before/After quantitative suite)", () => {
   it("enforces 10x budgets for fleet delta structural sharing, brief-inactive interest suppression, watchdog cadence, live activity coalescing, and SQLite batch/cache", async () => {
     const N = 25;
     const initialSummaries: FleetMachineSummary[] = Array.from({ length: N }, (_, i) => makeSummary(i));
@@ -63,7 +68,7 @@ describe("25-machine mixed CC stress benchmark (Before/After quantitative suite)
     // 2. Fleet interest command storm on 3 brief inactive<->active bounces (platform.ts only hides on "background")
     let interestCommands = 0;
     let openCommands = 0;
-    const interestSession = new FleetInterestSession("env-hub", "pen-hub-00", {
+    const interestSession = new FleetInterestSession("env-hub", "node-hub-00", {
       openMachine: () => {
         openCommands += 1;
       },
@@ -134,8 +139,8 @@ describe("25-machine mixed CC stress benchmark (Before/After quantitative suite)
           environmentId: "env-hub",
           threadId: "thr-completed-1",
           projectTitle: "goat",
-          threadTitle: "Finished CC job",
-          modelTitle: "Astra",
+          threadTitle: "Finished remote job",
+          modelTitle: "ModelA",
           phase: "completed",
           status: "Completed",
           updatedAt: "2026-12-17T09:00:00.000Z",
@@ -146,7 +151,7 @@ describe("25-machine mixed CC stress benchmark (Before/After quantitative suite)
           threadId: "thr-running-2",
           projectTitle: "goat",
           threadTitle: `Streaming step ${step}`,
-          modelTitle: "Astra",
+          modelTitle: "ModelA",
           phase: "running",
           status: `Tool ${step}`,
           updatedAt: "2026-12-17T09:00:00.000Z",
@@ -170,7 +175,7 @@ describe("25-machine mixed CC stress benchmark (Before/After quantitative suite)
     await bridge.flush();
     bridge.dispose();
 
-    // 5. HotShell SQLite sync flush + warm read cost for 25 machines
+    // 5. Production defaultHotShellKvStore + defaultCoalescedCursorStore sync flush + warm reads for 25 machines
     const kvRows = new Map<string, string>();
     let sqliteSelects = 0;
     let sqliteRunSyncs = 0;
@@ -197,21 +202,28 @@ describe("25-machine mixed CC stress benchmark (Before/After quantitative suite)
         }
       },
     };
-    const kv = createSqliteSyncKvBackend(mockDb);
-    sqliteSelects = 0;
-    sqliteRunSyncs = 0;
-    const coalesced = createCoalescedCursorKvStore(kv, { debounceMs: 500 });
-    for (let i = 0; i < N; i++) {
-      coalesced.setString(`goat2:shell-cursor:env-${i}`, JSON.stringify({ epoch: "e1", cardSeq: 100 + i }));
+    resetHotShellStoreForTests(createSqliteSyncKvBackend(mockDb), { durable: true });
+    let syncFlushStatements = 0;
+    let warmReadSelects = 0;
+    try {
+      sqliteSelects = 0;
+      sqliteRunSyncs = 0;
+      for (let i = 0; i < N; i++) {
+        defaultCoalescedCursorStore.setString(
+          `goat2:shell-cursor:env-${i}`,
+          JSON.stringify({ epoch: "e1", cardSeq: 100 + i }),
+        );
+      }
+      flushGoat2CursorPersistenceSync();
+      syncFlushStatements = sqliteRunSyncs;
+      for (let i = 0; i < N; i++) {
+        defaultHotShellKvStore.getStringSync(`goat2:shell-cursor:env-${i}`);
+        defaultHotShellKvStore.getStringSync(`goat2:shell-cursor:env-${i}`);
+      }
+      warmReadSelects = sqliteSelects;
+    } finally {
+      resetHotShellStoreForTests();
     }
-    coalesced.flushSync();
-    const syncFlushStatements = sqliteRunSyncs;
-    for (let i = 0; i < N; i++) {
-      kv.getStringSync(`goat2:shell-cursor:env-${i}`);
-      kv.getStringSync(`goat2:shell-cursor:env-${i}`);
-    }
-    const warmReadSelects = sqliteSelects;
-    coalesced.dispose();
 
     const report = {
       fleetDelta: {

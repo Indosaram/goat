@@ -202,10 +202,6 @@ func (c *DirectAddrCache) ObserveShared(token, nodeID, noisePub, phone, winner, 
 		c.persistLater(change)
 		return ""
 	case winner == SharedWinnerRelay:
-		if c.lastAsk[nodeID].cooling(now, key, phone) {
-			c.mu.Unlock()
-			return ""
-		}
 		if has && e.Key == key && e.At <= t.issuedMs && rangeContainsAny(e.Addrs, canonicalLines(raced)) {
 			e.Addrs = nil
 			if len(e.Relays) == 0 {
@@ -215,6 +211,11 @@ func (c *DirectAddrCache) ObserveShared(token, nodeID, noisePub, phone, winner, 
 			}
 			c.touchLocked(nodeID)
 			change = c.markLocked()
+		}
+		if c.lastAsk[nodeID].cooling(now, key, phone) {
+			c.mu.Unlock()
+			c.persistLater(change)
+			return ""
 		}
 	case winner == SharedWinnerDirect:
 		if has && e.Key == key && now.Sub(time.UnixMilli(e.At)) < directRefreshAge {

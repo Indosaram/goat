@@ -171,8 +171,9 @@ export function createPenLiveActivityBridge(
 
   const currentCoalesceMs = () => (isLowPowerMode() ? lowPowerCoalesceMs : baseCoalesceMs);
 
-  const commitSnapshot = (snapshot: AgentActivityProps, targetGeneration: number): Promise<void> =>
-    enqueueOp(async () => {
+  const commitSnapshot = (snapshot: AgentActivityProps, targetGeneration: number): Promise<void> => {
+    lastSubmittedUrgentKey = urgentTransitionKey(snapshot);
+    return enqueueOp(async () => {
       if (disposed || targetGeneration !== generation || !isSupported() || !isEnabled()) return;
       const signature = snapshotSignature(snapshot);
       if (signature === lastFlushedSignature) return;
@@ -211,6 +212,7 @@ export function createPenLiveActivityBridge(
         lastFlushedUrgentKey = urgentTransitionKey(snapshot);
       }
     });
+  };
 
   const flush = (): Promise<void> => {
     cancelPendingTimer();
@@ -241,7 +243,6 @@ export function createPenLiveActivityBridge(
     ) {
       cancelPendingTimer();
       pendingSnapshot = null;
-      lastSubmittedUrgentKey = nextUrgentKey;
       const targetGeneration = ++generation;
       return commitSnapshot(snapshot, targetGeneration);
     }
@@ -274,6 +275,7 @@ export function createPenLiveActivityBridge(
   const clear = (dismissalPolicy: LiveActivityDismissalPolicy = "immediate"): Promise<void> => {
     cancelPendingTimer();
     pendingSnapshot = null;
+    lastSubmittedUrgentKey = null;
     const targetGeneration = ++generation;
     return enqueueOp(async () => {
       if (targetGeneration !== generation) return;
