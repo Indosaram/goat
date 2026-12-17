@@ -1,4 +1,4 @@
-package expo.modules.goatpen
+package expo.modules.goatnativecontrols
 
 import java.util.concurrent.Executor
 import org.junit.Assert.assertEquals

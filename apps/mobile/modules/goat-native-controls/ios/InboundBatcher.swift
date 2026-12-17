@@ -8,12 +8,12 @@ import Foundation
 ///
 /// Coalesces inbound socket frames for goat-pen (tested by tests/swift/run.sh). The default window is 2 ms, as in the
 /// Android twin (InboundBatcher.kt): a burst's second frame reaches JS at most 2 ms after it arrived.
-final class InboundBatcher<Key: Hashable, Frame> {
-  typealias Cancel = () -> Void
+public final class InboundBatcher<Key: Hashable, Frame> {
+  public typealias Cancel = () -> Void
 
-  let windowNs: UInt64
-  let maxFrames: Int
-  let maxBytes: Int
+  public let windowNs: UInt64
+  public let maxFrames: Int
+  public let maxBytes: Int
   private let now: () -> UInt64
   private let schedule: (_ delayNs: UInt64, _ work: @escaping () -> Void) -> Cancel
   private let deliver: (_ key: Key, _ frames: [Frame]) -> Void
@@ -23,7 +23,7 @@ final class InboundBatcher<Key: Hashable, Frame> {
   private var cancelFlush: [Key: Cancel] = [:]
   private var lastDeliveryNs: [Key: UInt64] = [:]
 
-  init(
+  public init(
     windowNs: UInt64 = 2_000_000,
     maxFrames: Int = 64,
     maxBytes: Int = 256 * 1024,
@@ -40,7 +40,7 @@ final class InboundBatcher<Key: Hashable, Frame> {
   }
 
   /// A scheduler on a serial dispatch queue (the batcher's queue).
-  static func dispatch(on queue: DispatchQueue) -> (_ delayNs: UInt64, _ work: @escaping () -> Void) -> Cancel {
+  public static func dispatch(on queue: DispatchQueue) -> (_ delayNs: UInt64, _ work: @escaping () -> Void) -> Cancel {
     return { delayNs, work in
       let item = DispatchWorkItem(block: work)
       queue.asyncAfter(deadline: .now() + .nanoseconds(Int(clamping: delayNs)), execute: item)
@@ -48,7 +48,7 @@ final class InboundBatcher<Key: Hashable, Frame> {
     }
   }
 
-  func enqueue(_ key: Key, _ frame: Frame, bytes: Int) {
+  public func enqueue(_ key: Key, _ frame: Frame, bytes: Int) {
     let t = now()
     if pending[key] == nil, lastDeliveryNs[key].map({ t &- $0 >= windowNs }) ?? true {
       lastDeliveryNs[key] = t
@@ -70,7 +70,7 @@ final class InboundBatcher<Key: Hashable, Frame> {
   }
 
   /// Delivers what the stream holds now, if anything.
-  func flush(_ key: Key) {
+  public func flush(_ key: Key) {
     cancelFlush.removeValue(forKey: key)?()
     pendingBytes.removeValue(forKey: key)
     guard let frames = pending.removeValue(forKey: key), !frames.isEmpty else { return }
@@ -79,13 +79,13 @@ final class InboundBatcher<Key: Hashable, Frame> {
   }
 
   /// Delivers what the stream holds and forgets it (the stream ended).
-  func finish(_ key: Key) {
+  public func finish(_ key: Key) {
     flush(key)
     lastDeliveryNs.removeValue(forKey: key)
   }
 
   /// Forgets the stream without delivering what it holds.
-  func drop(_ key: Key) {
+  public func drop(_ key: Key) {
     cancelFlush.removeValue(forKey: key)?()
     pending.removeValue(forKey: key)
     pendingBytes.removeValue(forKey: key)
@@ -93,7 +93,7 @@ final class InboundBatcher<Key: Hashable, Frame> {
   }
 
   /// Forgets every stream without delivering.
-  func reset() {
+  public func reset() {
     for cancel in cancelFlush.values { cancel() }
     cancelFlush.removeAll()
     pending.removeAll()

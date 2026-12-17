@@ -1,4 +1,4 @@
-package expo.modules.goatpen
+package expo.modules.goatnativecontrols
 
 /**
  * Native background marks for the JS release deadlines. React Native pauses JS timers when the Android host pauses, so
@@ -6,7 +6,7 @@ package expo.modules.goatpen
  * fire in the background; this emits each mark from a native timer and JS runs the overdue releases on it. Foreground
  * cancels the marks; a mark whose cancel raced with its run is dropped by the generation check.
  */
-internal class BackgroundQuiesce(
+class BackgroundQuiesce(
   private val schedule: (Long, () -> Unit) -> (() -> Unit),
   private val emit: (Long) -> Unit,
 ) {

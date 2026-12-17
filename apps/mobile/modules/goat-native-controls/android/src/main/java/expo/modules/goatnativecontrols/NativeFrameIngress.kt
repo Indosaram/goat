@@ -1,4 +1,4 @@
-package expo.modules.goatpen
+package expo.modules.goatnativecontrols
 
 /** What a native frame sink decided for one inbound text frame (PRD Part 12 P12-9). */
 data class NativeFrameDecision(

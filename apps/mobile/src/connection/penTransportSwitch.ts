@@ -16,6 +16,7 @@ interface RecordV1 {
   readonly v: 1;
   readonly configured: Backend;
   readonly pendingActivation: boolean;
+  readonly hintInitPending?: boolean;
   readonly crashes: number;
   readonly rolledBackAtMs: number | null;
 }
@@ -56,15 +57,16 @@ function read(kv: HotShellKvStore): RecordV1 | null {
     if (raw === null) return fresh;
     const value: unknown = JSON.parse(raw);
     if (!value || typeof value !== "object") return null;
-    const { v, configured, pendingActivation, crashes, rolledBackAtMs } = value as Partial<RecordV1>;
+    const { v, configured, pendingActivation, hintInitPending, crashes, rolledBackAtMs } = value as Partial<RecordV1>;
     if (v !== 1 || (configured !== "rust" && configured !== "go") ||
+      (hintInitPending !== undefined && typeof hintInitPending !== "boolean") ||
       typeof pendingActivation !== "boolean" || typeof crashes !== "number" ||
       !Number.isSafeInteger(crashes) || crashes < 0 ||
       (rolledBackAtMs !== null && (typeof rolledBackAtMs !== "number" || !Number.isFinite(rolledBackAtMs)))) {
       return null;
     }
     // A legacy Go preference has no crash marker. An actual rollback stays latched.
-    return { v, configured: rolledBackAtMs === null ? "rust" : "go", pendingActivation, crashes, rolledBackAtMs };
+    return { v, configured: rolledBackAtMs === null ? "rust" : "go", pendingActivation, hintInitPending, crashes, rolledBackAtMs };
   } catch {
     return null;
   }
@@ -93,7 +95,7 @@ function choose(deps: Dependencies): LaunchState {
   if (stored.rolledBackAtMs !== null) {
     return { ...fallback, rolledBackAtMs: stored.rolledBackAtMs, rolledBack: true, fellBackToGo: false };
   }
-  if (stored.pendingActivation) {
+  if (stored.pendingActivation || stored.hintInitPending) {
     const crashes = stored.crashes + 1;
     if (crashes >= PEN_TRANSPORT_CRASH_LIMIT) {
       const rolledBackAtMs = deps.now();
@@ -119,6 +121,22 @@ export function penTransportLaunch(overrides?: Partial<Dependencies>): LaunchSta
   const state = choose(deps);
   slot.__GOAT_PEN_TRANSPORT_LAUNCH__ = { deps, state, phase: "idle", timer: null };
   return state;
+}
+
+/** Keep the loader and socket markers independent. A failed open has no loader to wait for. */
+export function armPenHintInit(): (() => void) | undefined {
+  const rt = slot.__GOAT_PEN_TRANSPORT_LAUNCH__;
+  if (!rt || rt.state.active !== "rust") return undefined;
+  const { kv } = rt.deps;
+  const stored = read(kv);
+  if (!stored || !write(kv, { ...stored, hintInitPending: true })) return undefined;
+  return () => {
+    if (slot.__GOAT_PEN_TRANSPORT_LAUNCH__ !== rt) return;
+    const latest = read(kv);
+    if (latest?.hintInitPending) {
+      write(kv, { ...latest, hintInitPending: false, crashes: rt.phase === "healthy" ? 0 : latest.crashes });
+    }
+  };
 }
 
 /** Only a launch that has never submitted a Rust machine open may change its backend. */
@@ -165,7 +183,9 @@ export function markPenTransportRustHealthy(): void {
   if (rt.timer !== null) rt.deps.clearTimer(rt.timer);
   rt.timer = null;
   const stored = read(rt.deps.kv);
-  if (stored?.configured === "rust" && stored.pendingActivation && write(rt.deps.kv, fresh)) {
+  if (stored?.configured === "rust" && stored.pendingActivation && write(rt.deps.kv, {
+    ...fresh, hintInitPending: stored.hintInitPending, crashes: stored.hintInitPending ? stored.crashes : 0,
+  })) {
     rt.phase = "healthy";
   }
 }

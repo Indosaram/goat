@@ -1,4 +1,4 @@
-package expo.modules.goatpen
+package expo.modules.goatnativecontrols
 
 /**
  * Coalesces each stream's inbound frames before they cross to JS (mobile PRD Phase 0). A frame that arrives when its
@@ -7,7 +7,7 @@ package expo.modules.goatpen
  * [maxBytes]. Frames keep their order. Not thread-safe: call every method from one thread, the one [schedule] runs its
  * work on. The iOS twin is ios/InboundBatcher.swift.
  */
-internal class InboundBatcher<K, F>(
+class InboundBatcher<K, F>(
   val windowNs: Long = 2_000_000L,
   val maxFrames: Int = 64,
   val maxBytes: Int = 256 * 1024,

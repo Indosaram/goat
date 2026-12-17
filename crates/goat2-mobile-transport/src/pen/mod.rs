@@ -10,6 +10,7 @@
 //! - [client]: Async WebSocket-over-Pen client with platform-selected TLS and binary/Z1 hook.
 
 pub mod client;
+pub mod direct_hints;
 pub mod identity;
 pub mod login;
 pub mod noise;

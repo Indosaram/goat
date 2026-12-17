@@ -1,4 +1,4 @@
-package expo.modules.goatpen
+package expo.modules.goatnativecontrols
 
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
@@ -32,7 +32,7 @@ interface SuspensionParticipant {
 enum class AppLifecycleState { ACTIVE, INACTIVE, BACKGROUND }
 
 /**
- * Drives every [SuspensionParticipant] from the app lifecycle: GoatPenModule feeds it ProcessLifecycleOwner's
+ * Drives every [SuspensionParticipant] from the app lifecycle: GoatNativeControlsModule feeds it ProcessLifecycleOwner's
  * ON_START, ON_RESUME, ON_PAUSE and ON_STOP from the main thread, and the calls run on one lifecycle thread. With no
  * participant, the hooks only record the state.
  *
