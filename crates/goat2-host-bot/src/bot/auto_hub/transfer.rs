@@ -344,7 +344,19 @@ impl Gates {
 
 // A timer advances its durable watermark in claim(). Establish exclusive
 // admission first. A solo Hub needs only the regular shared lease check.
-pub(super) async fn claim_timers(host: &Host, claim: &mut (dyn FnMut() + Send)) -> Outcome<()> {
+// When the seal fails nothing has fired yet: release() puts the claimed
+// occurrences back under the same exclusive admission (#6215). Firing stays at
+// most once, because only an owner whose later claim seals can dispatch it.
+// The sender may already hold an immutable copy of the claim. Like any write
+// after a sealed copy, the release then needs a revision of its own, so no
+// move or takeover installs that stale copy over the released occurrence.
+// Where that reservation is refused (logged), the stale copy can still be
+// certified; an ownership change before the next claim then skips it.
+pub(super) async fn claim_timers(
+    host: &Host,
+    claim: &mut (dyn FnMut() + Send),
+    release: &mut (dyn FnMut(&str) + Send),
+) -> Outcome<()> {
     let _producer = host.roster_writer()?;
     let g = gates(host)?;
     let _copy = g.copying.try_lock().map_err(|_| "Hub copy in progress")?;
@@ -359,7 +371,14 @@ pub(super) async fn claim_timers(host: &Host, claim: &mut (dyn FnMut() + Send)) 
     let v = View::read(host).await?;
     require(v.hub.dirty.is_some(), "Hub timer has no reserved revision")?;
     claim();
-    seal_pending(host, &v).await
+    let sealed = seal_pending(host, &v).await;
+    if let Err(error) = &sealed {
+        release(error);
+        if let Err(reason) = reserve_write(host, &g, true).await {
+            tracing::warn!(%reason, "released Hub timer claim awaits a new revision");
+        }
+    }
+    sealed
 }
 
 // A confirmed pending revision suffices for background work only. Neither
