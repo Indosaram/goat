@@ -26,7 +26,14 @@ class GoatPenRsModule : Module() {
   /** Pairing, idle launches and recovery launches do not construct a transport. */
   private var transport: GoatPenTransportBridge? = null
   private var board: GoatBoardBridge? = null
+  private var fleet: GoatFleetBridge? = null
   private var destroyed = false
+
+  @Synchronized
+  private fun fleetBridge(): GoatFleetBridge? {
+    if (destroyed) return null
+    return fleet ?: GoatFleetBridge().also { fleet = it }
+  }
 
   @Synchronized
   private fun boardBridge(): GoatBoardBridge? {
@@ -98,6 +105,8 @@ class GoatPenRsModule : Module() {
     val t = transport.also { transport = null }
     board?.destroy()
     board = null
+    fleet?.destroy()
+    fleet = null
     return Pair(s, t)
   }
 
@@ -108,6 +117,7 @@ class GoatPenRsModule : Module() {
       "onCoreError",
       "onPenSocketOpen",
       "onPenSocketMessage",
+      "onPenSocketMessages",
       "onPenSocketBinary",
       "onPenSocketClose",
     )
@@ -265,6 +275,23 @@ class GoatPenRsModule : Module() {
 
     Function("penTransportStats") {
       existingTransport()?.stats()
+    }
+
+    Function("penBatcherStats") {
+      existingTransport()?.batcherStats()
+    }
+
+    Function("applyFleetFrame") { scopeId: String, json: String ->
+      fleetBridge()?.applyFleetFrame(scopeId, json)
+        ?: mapOf("handled" to false, "suppressed" to false, "changedCount" to 0.0, "totalMachines" to 0.0)
+    }
+
+    Function("resetFleet") { scopeId: String ->
+      fleetBridge()?.resetFleet(scopeId) ?: false
+    }
+
+    Function("fleetStats") { scopeId: String ->
+      fleetBridge()?.fleetStats(scopeId)
     }
   }
 }

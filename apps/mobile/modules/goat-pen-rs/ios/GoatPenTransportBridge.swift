@@ -50,6 +50,7 @@ public final class GoatPenTransportBridge: @unchecked Sendable {
   private let ingress: NativeFrameIngress
   private let emit: EventHandler
   private let config: PenTransportConfig
+  private let pipeline: GoatPenFramePipeline
   private var manager: PenTransportManager?
   private var destroyed = false
 
@@ -61,6 +62,13 @@ public final class GoatPenTransportBridge: @unchecked Sendable {
     self.config = config
     self.ingress = ingress
     self.emit = emit
+    self.pipeline = GoatPenFramePipeline(emitBatch: { socketId, generation, frames in
+      emit("onPenSocketMessages", [
+        "socketId": socketId,
+        "generation": Double(generation),
+        "frames": frames,
+      ])
+    })
   }
 
   private func ensureManager() throws -> PenTransportManager {
@@ -165,6 +173,10 @@ public final class GoatPenTransportBridge: @unchecked Sendable {
     ]
   }
 
+  public func batcherStats() -> [String: Double] {
+    pipeline.stats()
+  }
+
   /// Releases the manager outside `lock` so terminal `onClose` callbacks never deadlock.
   public func destroy() {
     lock.lock()
@@ -172,6 +184,7 @@ public final class GoatPenTransportBridge: @unchecked Sendable {
     let mgr = manager
     manager = nil
     lock.unlock()
+    pipeline.destroy()
     mgr?.shutdown()
   }
 
@@ -196,11 +209,7 @@ public final class GoatPenTransportBridge: @unchecked Sendable {
       }
     }
     if decision.deliverToJS {
-      emit("onPenSocketMessage", [
-        "socketId": socketId,
-        "generation": Double(generation),
-        "data": text,
-      ])
+      pipeline.enqueueText(socketId: socketId, generation: generation, text: text)
     }
   }
 
@@ -227,7 +236,9 @@ public final class GoatPenTransportBridge: @unchecked Sendable {
     if let error = event.error {
       body["error"] = error
     }
-    emit("onPenSocketClose", body)
+    pipeline.finishSocket(socketId: event.socketId, generation: event.generation) {
+      emit("onPenSocketClose", body)
+    }
   }
 
   private static func pathString(_ path: PenPathKind) -> String {

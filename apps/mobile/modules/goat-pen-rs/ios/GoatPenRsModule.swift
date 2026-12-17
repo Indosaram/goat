@@ -30,7 +30,18 @@ public final class GoatPenRsModule: Module {
   /// Guarded by lock.
   private var transport: GoatPenTransportBridge?
   private var board: GoatBoardBridge?
+  private var fleet: GoatFleetBridge?
   private var destroyed = false
+
+  private func fleetBridge() -> GoatFleetBridge? {
+    lock.lock()
+    defer { lock.unlock() }
+    guard !destroyed else { return nil }
+    if let fleet { return fleet }
+    let created = GoatFleetBridge()
+    fleet = created
+    return created
+  }
 
   private func boardBridge() -> GoatBoardBridge? {
     lock.lock()
@@ -108,6 +119,7 @@ public final class GoatPenRsModule: Module {
       "onCoreError",
       "onPenSocketOpen",
       "onPenSocketMessage",
+      "onPenSocketMessages",
       "onPenSocketBinary",
       "onPenSocketClose"
     )
@@ -125,8 +137,11 @@ public final class GoatPenRsModule: Module {
       let transport = self.transport
       self.transport = nil
       self.board = nil
+      let fleet = self.fleet
+      self.fleet = nil
       self.lock.unlock()
       transport?.destroy()
+      fleet?.destroy()
       sockets?.detachAll()
     }
 
@@ -295,6 +310,23 @@ public final class GoatPenRsModule: Module {
 
     Function("penTransportStats") { () -> [String: Any]? in
       self.existingTransport()?.stats()
+    }
+
+    Function("penBatcherStats") { () -> [String: Double]? in
+      self.existingTransport()?.batcherStats()
+    }
+
+    Function("applyFleetFrame") { (scopeId: String, json: String) -> [String: Any] in
+      self.fleetBridge()?.applyFleetFrame(scopeId: scopeId, frameJson: json)
+        ?? ["handled": false, "suppressed": false, "changedCount": 0.0, "totalMachines": 0.0]
+    }
+
+    Function("resetFleet") { (scopeId: String) -> Bool in
+      self.fleetBridge()?.resetFleet(scopeId: scopeId) ?? false
+    }
+
+    Function("fleetStats") { (scopeId: String) -> [String: Double]? in
+      self.fleetBridge()?.fleetStats(scopeId: scopeId)
     }
   }
 }

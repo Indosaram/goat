@@ -56,6 +56,16 @@ class GoatPenTransportBridge(
 
   private val lock = Any()
   private val hintStore = GoatPenDirectHintStore(context)
+  private val pipeline = GoatPenFramePipeline { socketId, generation, frames ->
+    emit(
+      "onPenSocketMessages",
+      mapOf(
+        "socketId" to socketId,
+        "generation" to generation.toDouble(),
+        "frames" to frames,
+      ),
+    )
+  }
   private var manager: PenTransportManager? = null
   private var destroyed = false
 
@@ -141,12 +151,15 @@ class GoatPenTransportBridge(
     )
   }
 
+  fun batcherStats(): Map<String, Double> = pipeline.stats()
+
   /** Releases the manager outside [lock] so terminal [onClose] callbacks never deadlock. */
   fun destroy() {
     val mgr = synchronized(lock) {
       destroyed = true
       manager.also { manager = null }
     }
+    pipeline.destroy()
     mgr?.shutdown()
   }
 
@@ -173,14 +186,7 @@ class GoatPenTransportBridge(
       }
     }
     if (decision.deliverToJs) {
-      emit(
-        "onPenSocketMessage",
-        mapOf(
-          "socketId" to socketId,
-          "generation" to generation.toDouble(),
-          "data" to text,
-        ),
-      )
+      pipeline.enqueueText(socketId, generation, text)
     }
   }
 
@@ -207,7 +213,9 @@ class GoatPenTransportBridge(
     )
     event.refusalReason?.let { body["refusalReason"] = it }
     event.error?.let { body["error"] = it }
-    emit("onPenSocketClose", body)
+    pipeline.finishSocket(event.socketId, event.generation) {
+      emit("onPenSocketClose", body)
+    }
   }
 
   companion object {
