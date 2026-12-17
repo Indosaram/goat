@@ -247,7 +247,10 @@ async fn mhc_instructions_name_goat_tools_by_their_mhc_names() {
         .chain(["goat_screen_run"])
     {
         let name = format!("mcp_goat_{tool}");
-        assert!(prompt.contains(&format!("`{name}`")), "{name} not in {prompt}");
+        assert!(
+            prompt.contains(&format!("`{name}`")),
+            "{name} not in {prompt}"
+        );
     }
     handle.session.shutdown().await;
 }
@@ -264,9 +267,11 @@ async fn mhc_without_host_instructions_gets_the_goat_tool_note_alone() {
         }),
     ] {
         let path = CliPath::new("mhc", &[RECORDING]);
-        let handle = start(&path, PiProfile::Mhc, |spec| spec.instructions = instructions)
-            .await
-            .unwrap();
+        let handle = start(&path, PiProfile::Mhc, |spec| {
+            spec.instructions = instructions;
+        })
+        .await
+        .unwrap();
         let argv = recorded_argv(&path);
 
         assert_eq!(
