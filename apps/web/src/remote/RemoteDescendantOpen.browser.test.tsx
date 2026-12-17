@@ -64,7 +64,8 @@ class TwoMachines implements Transport {
   private cbs: Array<(frame: HostFrame) => void> = [];
   private readonly remoteSubs = new Set<string>();
   private readonly withheld = new Map<string, HostFrame>();
-  constructor(inner: FakeHost, private readonly remoteBoard = false) { this.inner = inner; inner.onFrame((frame) => this.receive(frame)); }
+  private readonly remoteBoard: boolean;
+  constructor(inner: FakeHost, remoteBoard = false) { this.remoteBoard = remoteBoard; this.inner = inner; inner.onFrame((frame) => this.receive(frame)); }
   get state(): ConnectionState { return this.inner.state; }
   onState(cb: (state: ConnectionState) => void) { return this.inner.onState(cb); }
   onFrame(cb: (frame: HostFrame) => void) { this.cbs.push(cb); return () => { this.cbs = this.cbs.filter((c) => c !== cb); }; }
