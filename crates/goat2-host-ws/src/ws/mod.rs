@@ -37,6 +37,7 @@ mod project_pages;
 mod push;
 pub mod remote_app;
 mod remote_artifacts;
+mod remote_board;
 pub mod remote_panel;
 mod remote_projects;
 pub mod remote_settings;
