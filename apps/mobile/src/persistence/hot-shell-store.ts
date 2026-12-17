@@ -176,10 +176,10 @@ export function createSqliteSyncKvBackend(database: SyncSqliteDatabaseLike): Hot
   const keyVersion = new Map<string, number>();
 
   const maxKeyVersionEntries = 1024;
+  let nextKeyVersion = 0;
   const bumpKey = (key: string): number => {
-    const existing = keyVersion.get(key);
-    const next = (existing ?? 0) + 1;
-    if (existing !== undefined) {
+    const next = (nextKeyVersion += 1);
+    if (keyVersion.has(key)) {
       keyVersion.delete(key);
     } else if (keyVersion.size >= maxKeyVersionEntries) {
       const oldest = keyVersion.keys().next();

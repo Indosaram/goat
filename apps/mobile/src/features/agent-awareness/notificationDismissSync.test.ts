@@ -1028,13 +1028,15 @@ describe("createMobileNotificationDismissCoordinator", () => {
     expect(fake.presented.has("notif-B")).toBe(true);
 
     // Immediate thread-wide silent push MUST NOT dismiss still-open notif-B either.
-    await coordinator.handleSilentDismissPush({
-      type: "dismiss",
+    const pushHandled = await coordinator.handleSilentDismissPush({
+      v: 1,
+      kind: "dismiss",
       eventId: "ev-dirty-1",
       environmentId: "env-1",
       threadId: "thr-1",
       sequence: 1,
     });
+    expect(pushHandled).toBe(true);
     expect(fake.presented.has("notif-B")).toBe(true);
 
     // Fresh authoritative sync clears dirty and keeps notif-B open.

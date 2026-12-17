@@ -1,4 +1,10 @@
+import { EnvironmentRegistry, EnvironmentSupervisor } from "@goat2/client-runtime/connection";
 import { EnvironmentId, type DecisionFeed } from "@goat2/contracts";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Stream from "effect/Stream";
+import * as SubscriptionRef from "effect/SubscriptionRef";
 import { Atom, AtomRegistry } from "effect/reactivity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -62,9 +68,28 @@ vi.mock("../../connection/catalog", () => ({
   },
 }));
 
+const mockConnectionRuntime = Atom.runtime(
+  Layer.effect(
+    EnvironmentRegistry.EnvironmentRegistry,
+    Effect.gen(function* () {
+      const sessionRef = yield* SubscriptionRef.make(Option.some({ client: {} }));
+      const supervisor = {
+        session: sessionRef,
+      } as unknown as Effect.Success<typeof EnvironmentSupervisor.EnvironmentSupervisor>;
+      return {
+        followStream: <A, E, R>(_id: EnvironmentId, stream: Stream.Stream<A, E, R>) =>
+          Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      } as unknown as Effect.Success<typeof EnvironmentRegistry.EnvironmentRegistry>;
+    }),
+  ),
+);
+
 vi.mock("../../connection/runtime", () => ({
   connectionAtomRuntime: {
-    atom: () => Atom.make(null),
+    atom: (...args: Parameters<typeof mockConnectionRuntime.atom>) =>
+      mockConnectionRuntime.atom(...args),
+    fn: (...args: Parameters<typeof mockConnectionRuntime.fn>) =>
+      mockConnectionRuntime.fn(...args),
   },
 }));
 
@@ -294,13 +319,15 @@ describe("startMobileNotificationDismissSync", () => {
       // Replace req-A with req-B on the same thread (still inside the 250 ms coalesce window).
       registry.set(feedAtom, makeAskFeed("req-B"));
 
-      // Immediately deliver a thread-wide silent dismiss push before the 250 ms coalesce timer fires.
+      // Immediately deliver a valid v1 thread-wide silent dismiss push before the 250 ms coalesce timer fires.
+      mockNotifications.getPresentedNotificationsAsync.mockClear();
       mockNotifications.emitReceived({
         request: {
           identifier: "silent-dismiss-1",
           content: {
             data: {
-              type: "dismiss",
+              v: 1,
+              kind: "dismiss",
               eventId: "ev-dismiss-1",
               environmentId: envA,
               threadId: "thr-1",
@@ -313,7 +340,9 @@ describe("startMobileNotificationDismissSync", () => {
       await Promise.resolve();
       await Promise.resolve();
 
-      // Still-open notif-B MUST NOT be dismissed against stale req-A authoritative state.
+      // Decoder accepted the push and queried native presented notifications, but because
+      // authoritative state is dirty, still-open notif-B MUST NOT be dismissed.
+      expect(mockNotifications.getPresentedNotificationsAsync).toHaveBeenCalledTimes(1);
       expect(mockNotifications.dismissNotificationAsync).not.toHaveBeenCalled();
 
       // Once the 250 ms coalesce timer runs, fresh req-B state reconciles and retains notif-B.
