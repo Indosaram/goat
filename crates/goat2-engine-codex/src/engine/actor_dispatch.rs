@@ -805,15 +805,21 @@ impl Actor {
             },
         );
         if started {
-            self.send_steer(id);
-        }
-        if let Some((ticket, model)) = warm {
+            self.send_steer_with_warm(id, warm);
+        } else if let Some((ticket, model)) = warm {
             self.warm_audio(ticket, model);
         }
     }
 
     pub(super) fn send_steer(&mut self, id: u64) {
+        self.send_steer_with_warm(id, None);
+    }
+
+    fn send_steer_with_warm(&mut self, id: u64, warm: Option<(u64, String)>) {
         let Some(steer) = self.steers.get_mut(&id) else {
+            if let Some((ticket, model)) = warm {
+                self.warm_audio(ticket, model);
+            }
             return;
         };
         steer.start_deadline = None;
@@ -831,11 +837,35 @@ impl Actor {
         );
         let conn = self.conn.clone();
         let internal = self.internal.clone();
+        let warm = warm.map(|(ticket, model)| {
+            (
+                ticket,
+                model,
+                self.redact.clone(),
+                Instant::now() + self.options.guard_list_timeout,
+            )
+        });
         tokio::spawn(async move {
             // P0-01.8: ungated on purpose. GOAT's context (frozen <goat_memory>) goes out only as turn/start additionalContext, under the send gate;
             // turn/steer has no additionalContext and carries only the steer's own input.
-            let result = conn.request_value(methods::TURN_STEER, &params).await;
-            let _ = internal.send(Internal::SteerAnswered { steer: id, result });
+            // Poll the steer RPC first in tokio::join! so Connection::call_inner enqueues
+            // turn/steer onto the writer channel before any background model/list warm frame.
+            let steer_fut = async {
+                let result = conn.request_value(methods::TURN_STEER, &params).await;
+                let _ = internal.send(Internal::SteerAnswered { steer: id, result });
+            };
+            let warm_fut = async {
+                if let Some((ticket, model, redact, deadline)) = warm {
+                    let supported =
+                        crate::probe::supports_audio_input(&conn, &redact, &model, deadline).await;
+                    let _ = internal.send(Internal::AudioSupportCached {
+                        ticket,
+                        model,
+                        supported,
+                    });
+                }
+            };
+            tokio::join!(steer_fut, warm_fut);
         });
     }
 }

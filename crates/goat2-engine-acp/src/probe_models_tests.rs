@@ -186,6 +186,7 @@ fn live_configuration_application_keeps_probed_list_for_lone_fallback() {
             (audio.max_bytes, audio.max_total_bytes),
             (20 * 1024 * 1024, 30 * 1024 * 1024)
         );
+        assert!(audio.mime_types.contains(&"audio/aiff".to_owned()));
         assert_eq!(caps.input_modalities.as_ref().unwrap().audio, Some(true));
     }
     let revoked = apply_live_configuration(&refreshed, &LiveConfiguration::default(), &[], None);

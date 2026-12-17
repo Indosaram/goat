@@ -42,6 +42,12 @@ fn video_input_capabilities_survive_catalog_and_live_config_refreshes() {
                 "{label}"
             );
             assert_eq!(caps.audio_input.is_some(), expected, "{label}");
+            if let Some(audio) = caps.audio_input.as_ref() {
+                assert!(
+                    !audio.mime_types.contains(&"audio/aiff".to_owned()),
+                    "{label}"
+                );
+            }
         }
         let video = gemini
             .capabilities

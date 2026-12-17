@@ -191,8 +191,9 @@ impl Shared {
             const MAX_IMAGE_BYTES: u64 = 10 * 1024 * 1024;
             const MAX_MEDIA_BYTES: u64 = 20 * 1024 * 1024;
             const MAX_TOTAL_INLINE_BYTES: u64 = 30 * 1024 * 1024;
-            let mut inline_total: u64 = 0;
-            for attachment in attachments {
+            use goat2_engine_api::audio::canonical_audio_mime;
+            let mut entries = Vec::new();
+            for (index, attachment) in attachments.iter().enumerate() {
                 let mime = attachment
                     .mime_type
                     .split(';')
@@ -206,7 +207,6 @@ impl Shared {
                         mime.as_str(),
                         "image/gif" | "image/jpeg" | "image/png" | "image/webp"
                     );
-                use goat2_engine_api::audio::canonical_audio_mime;
                 let declared = mime.starts_with("audio/");
                 let canonical = canonical_audio_mime(&mime, &attachment.name, !declared);
                 let is_audio = attachment.kind == ChatAttachmentType::File
@@ -216,9 +216,28 @@ impl Shared {
                 let is_pdf = attachment.kind == ChatAttachmentType::File
                     && init.prompt_embedded_context
                     && matches!(mime.as_str(), "application/pdf" | "application/x-pdf");
-                if !is_image && !is_audio && !is_pdf {
-                    continue;
+                if is_image || is_audio || is_pdf {
+                    entries.push((
+                        index,
+                        *attachment,
+                        mime,
+                        canonical,
+                        is_image,
+                        is_audio,
+                        is_pdf,
+                        inferred,
+                    ));
                 }
+            }
+            // Admit strict/declared attachments before opportunistic extension-inferred audio so
+            // inferred audio can never crowd out a previously valid strict prompt, then emit in
+            // original attachment order.
+            entries.sort_by_key(|(_, _, _, _, _, _, _, inferred)| u8::from(*inferred));
+            let mut inline_total: u64 = 0;
+            let mut slots: Vec<Option<ContentBlock>> = vec![None; attachments.len()];
+            for (index, attachment, mime, canonical, is_image, is_audio, is_pdf, inferred) in
+                entries
+            {
                 let limit = if is_image {
                     MAX_IMAGE_BYTES
                 } else {
@@ -254,34 +273,32 @@ impl Shared {
                 inline_total = inline_total.saturating_add(read_len);
                 use base64::Engine as _;
                 let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                if is_image {
-                    blocks.push(ContentBlock::Image(ImageContent::new(data, mime)));
+                let block = if is_image {
+                    ContentBlock::Image(ImageContent::new(data, mime))
                 } else if is_audio {
-                    blocks.push(
-                        serde_json::from_value::<ContentBlock>(json!({
-                            "type": "audio",
-                            "data": data,
-                            "mimeType": canonical.unwrap_or(&mime),
-                        }))
-                        .map_err(|e| format!("Invalid attachment content: {e}"))?,
-                    );
-                } else if is_pdf {
+                    serde_json::from_value::<ContentBlock>(json!({
+                        "type": "audio",
+                        "data": data,
+                        "mimeType": canonical.unwrap_or(&mime),
+                    }))
+                    .map_err(|e| format!("Invalid attachment content: {e}"))?
+                } else {
                     let uri = url::Url::from_file_path(&path)
                         .map_err(|_| format!("Invalid attachment '{}'", attachment.name))?
                         .to_string();
-                    blocks.push(
-                        serde_json::from_value::<ContentBlock>(json!({
-                            "type": "resource",
-                            "resource": {
-                                "uri": uri,
-                                "mimeType": "application/pdf",
-                                "blob": data,
-                            }
-                        }))
-                        .map_err(|e| format!("Invalid attachment content: {e}"))?,
-                    );
-                }
+                    serde_json::from_value::<ContentBlock>(json!({
+                        "type": "resource",
+                        "resource": {
+                            "uri": uri,
+                            "mimeType": "application/pdf",
+                            "blob": data,
+                        }
+                    }))
+                    .map_err(|e| format!("Invalid attachment content: {e}"))?
+                };
+                slots[index] = Some(block);
             }
+            blocks.extend(slots.into_iter().flatten());
         }
         if blocks.len() <= synthetic_prefix_len {
             return Err("A turn requires text or supported attachments.".into());

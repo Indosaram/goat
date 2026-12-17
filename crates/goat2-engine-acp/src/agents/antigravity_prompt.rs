@@ -258,8 +258,21 @@ pub(crate) fn audio_input_capabilities(
     prompt_audio: bool,
     model: Option<(&str, Option<&str>)>,
 ) -> Option<goat2_contracts::AudioInputCapabilities> {
-    (prompt_audio && model_accepts_audio(model))
-        .then(crate::probe::models::generic_acp_audio_input_capabilities)
+    (prompt_audio && model_accepts_audio(model)).then(|| goat2_contracts::AudioInputCapabilities {
+        max_bytes: ANTIGRAVITY_MAX_AUDIO_ATTACHMENT_BYTES,
+        max_total_bytes: ANTIGRAVITY_MAX_TOTAL_INLINE_MEDIA_BYTES,
+        mime_types: [
+            "audio/wav",
+            "audio/mpeg",
+            "audio/mp4",
+            "audio/webm",
+            "audio/ogg",
+            "audio/flac",
+            "audio/aac",
+        ]
+        .map(str::to_owned)
+        .into(),
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -401,7 +414,7 @@ pub fn attachment_blocks(
                 }
                 let bytes = read_bounded(path, limit + 1).map_err(|_| unreadable())?;
                 let len = bytes.len() as u64;
-                if limited && !fits(len) {
+                if limited && (len != size || !fits(len)) {
                     continue;
                 }
                 if len > limit || total + len > MAX_TOTAL_ATTACHMENT_BYTES {

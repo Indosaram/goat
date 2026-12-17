@@ -788,6 +788,7 @@ pub(crate) fn generic_acp_audio_input_capabilities() -> goat2_contracts::AudioIn
             "audio/ogg",
             "audio/flac",
             "audio/aac",
+            "audio/aiff",
         ]
         .map(str::to_owned)
         .into(),

@@ -749,6 +749,69 @@ fn generic_acp_rejects_oversized_empty_and_invalid_media_even_with_prompt_text()
         .prompt_blocks(&inputs_with("a-huge", "huge.mp3", "audio/mpeg"), None)
         .expect_err("oversized audio attachment must fail instead of silently dropping");
     assert!(huge_err.contains("huge.mp3"), "{huge_err}");
+
+    // Opportunistic extension-inferred audio must never crowd out a strict declared attachment.
+    let big_inferred_wav = dir.path().join("big-inferred.wav");
+    std::fs::write(&big_inferred_wav, b"RIFF1234WAVE").expect("write inferred wav");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&big_inferred_wav)
+        .unwrap()
+        .set_len(20 * 1024 * 1024)
+        .unwrap();
+    let strict_pdf = dir.path().join("strict.pdf");
+    std::fs::write(&strict_pdf, b"%PDF-1.7\n").expect("write strict pdf");
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&strict_pdf)
+        .unwrap()
+        .set_len(11 * 1024 * 1024)
+        .unwrap();
+    let wav_path = big_inferred_wav.clone();
+    let pdf_path = strict_pdf.clone();
+    let mixed_shared = test_shared_with(
+        Some(Arc::new(move |_, a| match a.id.as_str() {
+            "a-wav" => Some(wav_path.clone()),
+            "a-pdf" => Some(pdf_path.clone()),
+            _ => None,
+        })),
+        Some(init),
+    )
+    .0;
+    let mixed_inputs = vec![EngineInput {
+        input_id: InputId::from("in-mixed"),
+        kind: goat2_engine_api::EngineInputKind::Prompt,
+        text: "Review both".into(),
+        authored_text: None,
+        authored_range: None,
+        source_range: None,
+        native_skills: None,
+        attachments: vec![
+            goat2_contracts::ChatAttachment {
+                id: "a-wav".into(),
+                kind: goat2_contracts::ChatAttachmentType::File,
+                name: "big-inferred.wav".into(),
+                mime_type: "application/octet-stream".into(),
+                size_bytes: 20 * 1024 * 1024,
+                blob: None,
+            },
+            goat2_contracts::ChatAttachment {
+                id: "a-pdf".into(),
+                kind: goat2_contracts::ChatAttachmentType::File,
+                name: "strict.pdf".into(),
+                mime_type: "application/pdf".into(),
+                size_bytes: 11 * 1024 * 1024,
+                blob: None,
+            },
+        ],
+    }];
+    let (mixed_blocks, _) = mixed_shared
+        .prompt_blocks(&mixed_inputs, None)
+        .expect("inferred audio must yield budget to strict PDF");
+    let mixed_json = serde_json::to_value(mixed_blocks).unwrap();
+    assert_eq!(mixed_json.as_array().unwrap().len(), 2);
+    assert_eq!(mixed_json[1]["type"], "resource");
+    assert_eq!(mixed_json[1]["resource"]["mimeType"], "application/pdf");
 }
 
 #[test]
