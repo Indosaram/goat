@@ -93,9 +93,11 @@ const ALLOW_RULES: &str = "mcp_goat_goat_describe=allow,todo=allow,tool_search=a
 
 /// Ends the session instructions mhc gets. GOAT's shared instructions name the tools as GOAT
 /// serves them (`goat_describe`, `goat_call`, `goat_<resource>_<verb>`); mhc lists MCP tools as
-/// `mcp_<server>_<tool>` and GOAT's server here serves no per-path tools.
+/// `mcp_<server>_<tool>` and GOAT's server here serves no per-path tools. It names the tools only
+/// for when they are listed: a user `--tools`/`--no-tools` can withhold them (see
+/// [RESERVED_LAUNCH_OPTIONS]).
 pub(super) const GOAT_TOOL_NOTE: &str = "## GOAT tools in mhc
-Here GOAT's tools are `mcp_goat_goat_describe` (for `goat_describe`), `mcp_goat_goat_call` (for `goat_call`) and `mcp_goat_goat_screen_run` (for `screen.run`, when listed). There are no `goat_<resource>_<verb>` tools: call every other path with `mcp_goat_goat_call` `{path,args}`.";
+When your tool list has them, GOAT's tools are `mcp_goat_goat_describe` (for `goat_describe`), `mcp_goat_goat_call` (for `goat_call`) and `mcp_goat_goat_screen_run` (for `screen.run`). There are no `goat_<resource>_<verb>` tools: call every other path with `mcp_goat_goat_call` `{path,args}`.";
 
 /// The `--append-system-prompt` value for mhc: the host's instructions, if any, then
 /// [GOAT_TOOL_NOTE]. GOAT's MCP server is attached to every mhc session, so without host
