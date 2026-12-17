@@ -158,6 +158,7 @@ public final class GoatPenTransportBridge: @unchecked Sendable {
 
   public func stats() -> [String: Any]? {
     guard let stats = existingManager()?.stats() else { return nil }
+    let batcher = pipeline.stats()
     return [
       "activeSockets": Double(stats.activeSockets),
       "pendingOpens": Double(stats.pendingOpens),
@@ -170,22 +171,22 @@ public final class GoatPenTransportBridge: @unchecked Sendable {
       "panicsCaught": Double(stats.panicsCaught),
       "runtimeStarted": stats.runtimeStarted,
       "shutdown": stats.shutdown,
+      "batcherFramesIn": batcher["framesIn"] ?? 0,
+      "batcherBatchesOut": batcher["batchesOut"] ?? 0,
+      "fleetFramesSuppressed": batcher["fleetFramesSuppressed"] ?? 0,
     ]
   }
 
-  public func batcherStats() -> [String: Double] {
-    pipeline.stats()
-  }
-
-  /// Releases the manager outside `lock` so terminal `onClose` callbacks never deadlock.
+  /// Releases the manager outside `lock` so terminal `onClose` callbacks finish against the live
+  /// pipeline before `pipeline.destroy()` tears down timers and handles.
   public func destroy() {
     lock.lock()
     destroyed = true
     let mgr = manager
     manager = nil
     lock.unlock()
-    pipeline.destroy()
     mgr?.shutdown()
+    pipeline.destroy()
   }
 
   // MARK: Listener dispatch (called from Rust `"goat-pen-rs"` runtime with zero Rust locks held)
@@ -214,6 +215,7 @@ public final class GoatPenTransportBridge: @unchecked Sendable {
   }
 
   private func handleBinaryFrame(socketId: String, generation: UInt64, data: Data) {
+    pipeline.flushSocket(socketId: socketId, generation: generation)
     emit("onPenSocketBinary", [
       "socketId": socketId,
       "generation": Double(generation),

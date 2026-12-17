@@ -56,6 +56,8 @@ class GoatPenTransportBridge(
 
   private val lock = Any()
   private val hintStore = GoatPenDirectHintStore(context)
+  private var manager: PenTransportManager? = null
+  private var destroyed = false
   private val pipeline = GoatPenFramePipeline { socketId, generation, frames ->
     emit(
       "onPenSocketMessages",
@@ -66,8 +68,6 @@ class GoatPenTransportBridge(
       ),
     )
   }
-  private var manager: PenTransportManager? = null
-  private var destroyed = false
 
   private fun ensureManager(): PenTransportManager = synchronized(lock) {
     if (destroyed) throw PenTransportException.ShutDown()
@@ -136,6 +136,7 @@ class GoatPenTransportBridge(
 
   fun stats(): Map<String, Any>? {
     val stats = existingManager()?.stats() ?: return null
+    val batcher = pipeline.stats()
     return mapOf(
       "activeSockets" to stats.activeSockets.toDouble(),
       "pendingOpens" to stats.pendingOpens.toDouble(),
@@ -148,19 +149,20 @@ class GoatPenTransportBridge(
       "panicsCaught" to stats.panicsCaught.toDouble(),
       "runtimeStarted" to stats.runtimeStarted,
       "shutdown" to stats.shutdown,
+      "batcherFramesIn" to (batcher["framesIn"] ?: 0.0),
+      "batcherBatchesOut" to (batcher["batchesOut"] ?: 0.0),
+      "fleetFramesSuppressed" to (batcher["fleetFramesSuppressed"] ?: 0.0),
     )
   }
 
-  fun batcherStats(): Map<String, Double> = pipeline.stats()
-
-  /** Releases the manager outside [lock] so terminal [onClose] callbacks never deadlock. */
+  /** Releases the manager outside [lock] so terminal [onClose] callbacks complete before [pipeline.destroy]. */
   fun destroy() {
     val mgr = synchronized(lock) {
       destroyed = true
       manager.also { manager = null }
     }
-    pipeline.destroy()
     mgr?.shutdown()
+    pipeline.destroy()
   }
 
   private fun handleOpen(socketId: String, generation: ULong, path: PenPathKind) {
@@ -191,6 +193,7 @@ class GoatPenTransportBridge(
   }
 
   private fun handleBinaryFrame(socketId: String, generation: ULong, data: ByteArray) {
+    pipeline.flushSocket(socketId, generation)
     val b64 = Base64.encodeToString(data, Base64.NO_WRAP)
     emit(
       "onPenSocketBinary",

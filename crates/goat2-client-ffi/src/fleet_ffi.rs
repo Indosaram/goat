@@ -8,6 +8,8 @@ use std::io::{self, Write};
 use std::sync::{Arc, Mutex};
 
 pub const MAX_FLEET_FRAME_JSON_BYTES: usize = 4 * 1024 * 1024;
+/// Upper bound on tracked machines; beyond this, fail open (never suppress) so RAM stays bounded.
+pub const MAX_TRACKED_FLEET_MACHINES: usize = 1024;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
 pub struct FfiFleetApplyOutcome {
@@ -48,21 +50,67 @@ impl Write for Digest {
     }
 }
 
+// Stream canonical sorted-key JSON into FNV-1a without mutating or reallocating the source Value
+// (keeping original key order such as leading `"type"` when `filter_updates` re-serializes).
+fn hash_canonical(digest: &mut Digest, value: &Value) -> Option<()> {
+    match value {
+        Value::Object(map) => {
+            digest.write_all(b"{").ok()?;
+            let mut keys: Vec<&str> = map.keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            for (idx, key) in keys.into_iter().enumerate() {
+                if idx > 0 {
+                    digest.write_all(b",").ok()?;
+                }
+                serde_json::to_writer(&mut *digest, key).ok()?;
+                digest.write_all(b":").ok()?;
+                if let Some(child) = map.get(key) {
+                    hash_canonical(digest, child)?;
+                }
+            }
+            digest.write_all(b"}").ok()?;
+            Some(())
+        }
+        Value::Array(items) => {
+            digest.write_all(b"[").ok()?;
+            for (idx, item) in items.iter().enumerate() {
+                if idx > 0 {
+                    digest.write_all(b",").ok()?;
+                }
+                hash_canonical(digest, item)?;
+            }
+            digest.write_all(b"]").ok()?;
+            Some(())
+        }
+        primitive => serde_json::to_writer(digest, primitive).ok(),
+    }
+}
+
 fn count(value: &Value) -> Option<u32> {
     u32::try_from(value.as_u64()?).ok()
 }
 
 fn machine_entry(value: &Value) -> Option<FleetMachineEntry> {
     let node_id = value.get("machine")?.get("nodeId")?.as_str()?;
+    let map = value.as_object()?;
+    let mut keys: Vec<&str> = map
+        .keys()
+        .map(String::as_str)
+        .filter(|key| !matches!(*key, "lastSeenAt" | "readings"))
+        .collect();
+    keys.sort_unstable();
     let mut metadata = Digest::default();
-    for (key, field) in value.as_object()? {
-        if !matches!(key.as_str(), "lastSeenAt" | "readings") {
-            serde_json::to_writer(&mut metadata, &(key, field)).ok()?;
+    for key in keys {
+        serde_json::to_writer(&mut metadata, key).ok()?;
+        metadata.write_all(b":").ok()?;
+        if let Some(field) = map.get(key) {
+            hash_canonical(&mut metadata, field)?;
         }
+        metadata.write_all(b";").ok()?;
     }
     let mut heads = Digest::default();
     if let Some(field) = value.get("liveHeads") {
-        serde_json::to_writer(&mut heads, field).ok()?;
+        hash_canonical(&mut heads, field)?;
     }
     Some(FleetMachineEntry {
         node_id: node_id.to_owned(),
@@ -90,14 +138,12 @@ struct Frame<'a> {
 }
 
 impl<'a> Frame<'a> {
-    fn decode(value: &'a mut Value) -> Option<Self> {
+    fn decode(value: &'a Value) -> Option<Self> {
         let summary = match value.get("type")?.as_str()? {
             "fleet_summary" => true,
             "fleet_delta" => false,
             _ => return None,
         };
-        // Preserve digest order even if another dependency enables insertion-order maps.
-        value.sort_all_objects();
         let machines = if summary {
             Some(value.get("machines")?)
         } else {
@@ -161,17 +207,37 @@ impl FleetProjectorHandle {
 
     pub fn apply_frame_json(&self, frame_json: String) -> FfiFleetApplyOutcome {
         if frame_json.len() > MAX_FLEET_FRAME_JSON_BYTES {
+            // An oversized fleet frame is forwarded unhandled to JS; reset local state so later
+            // deltas cannot be compared against a stale pre-bypass projection.
+            self.reset();
             return FfiFleetApplyOutcome::default();
         }
         let Ok(mut value) = serde_json::from_str::<Value>(&frame_json) else {
+            // Fail closed against stale state if a malformed frame was routed here.
+            self.reset();
             return FfiFleetApplyOutcome::default();
         };
-        let Some(frame) = Frame::decode(&mut value) else {
+        let is_fleet_type = matches!(
+            value.get("type").and_then(Value::as_str),
+            Some("fleet_summary" | "fleet_delta")
+        );
+        let Some(frame) = Frame::decode(&value) else {
+            if is_fleet_type {
+                self.reset();
+            }
             return FfiFleetApplyOutcome::default();
         };
         let Ok(mut state) = self.inner.lock() else {
             return FfiFleetApplyOutcome::default();
         };
+        if frame.entries.len() > MAX_TRACKED_FLEET_MACHINES
+            || (!frame.summary
+                && state.projector.machine_count().saturating_add(frame.entries.len())
+                    > MAX_TRACKED_FLEET_MACHINES)
+        {
+            *state = FleetState::default();
+            return FfiFleetApplyOutcome::default();
+        }
         let update_count = frame.entries.len();
         let filter;
         let suppressed;

@@ -30,6 +30,7 @@ public final class GoatPenFramePipeline: SuspensionParticipant, @unchecked Senda
   private var pendingFlushItem: DispatchWorkItem?
   private var scheduledDeadlineMs: UInt64?
   private var fleetFramesSuppressed: UInt64 = 0
+  private var inBackground = false
   private var destroyed = false
 
   public init(
@@ -50,8 +51,13 @@ public final class GoatPenFramePipeline: SuspensionParticipant, @unchecked Senda
     queue.sync {
       guard !destroyed else { return }
       let outbound: String
-      if text.contains("\"fleet_delta\"") || text.contains("\"fleet_summary\"") {
-        let projector = projectorOnQueue(key: Self.projectorKey(socketId: socketId, generation: generation))
+      let key = Self.projectorKey(socketId: socketId, generation: generation)
+      let mayBeFleet =
+        text.contains("\"fleet_delta\"")
+        || text.contains("\"fleet_summary\"")
+        || (text.contains("\\u") && (text.contains("\"type\"") || text.contains("\\u0074")))
+      if mayBeFleet {
+        let projector = projectorOnQueue(key: key)
         let outcome = projector.applyFrameJson(frameJson: text)
         if outcome.handled && outcome.suppressed {
           fleetFramesSuppressed &+= 1
@@ -63,10 +69,27 @@ public final class GoatPenFramePipeline: SuspensionParticipant, @unchecked Senda
       }
       let now = nowMs()
       let batches = batcher.pushFrame(socketId: socketId, generation: generation, text: outbound, nowMs: now)
-      syncTimerOnQueue(now: now)
       for batch in batches where !batch.frames.isEmpty {
         emitBatch(batch.socketId, batch.generation, batch.frames)
       }
+      if inBackground {
+        // While backgrounded, never arm a delayed timer; flush immediately so no timer survives suspension.
+        flushAllOnQueue()
+      } else {
+        syncTimerOnQueue(now: now)
+      }
+    }
+  }
+
+  /// Flushes any buffered text frames for `(socketId, generation)` immediately (e.g. before emitting
+  /// a binary frame on the same socket so binary frames cannot overtake queued text).
+  public func flushSocket(socketId: String, generation: UInt64) {
+    queue.sync {
+      guard !destroyed else { return }
+      if let batch = batcher.flushSocket(socketId: socketId, generation: generation), !batch.frames.isEmpty {
+        emitBatch(batch.socketId, batch.generation, batch.frames)
+      }
+      syncTimerOnQueue(now: nowMs())
     }
   }
 
@@ -128,23 +151,38 @@ public final class GoatPenFramePipeline: SuspensionParticipant, @unchecked Senda
 
   public func didEnterBackground() {
     queue.sync {
+      inBackground = true
       flushAllOnQueue()
     }
   }
 
   public func backgroundTimeExpiring() {
     queue.sync {
+      inBackground = true
       flushAllOnQueue()
     }
   }
 
-  public func willEnterForeground() {}
-
-  public func didBecomeActive() {}
-
-  public var isQuiescent: Bool {
+  public func willEnterForeground() {
     queue.sync {
-      pendingFlushItem == nil && batcher.nextDeadlineMs() == nil
+      inBackground = false
+    }
+  }
+
+  public func didBecomeActive() {
+    queue.sync {
+      inBackground = false
+    }
+  }
+
+  /// The pipeline holds only in-memory buffers (no file handles or SQLite locks), so it never needs
+  /// to hold the iOS background task open past its synchronous `didEnterBackground` drain.
+  public var isQuiescent: Bool { true }
+
+  /// Exposed for smoke tests to verify no delayed timer remains armed after background entry.
+  public var hasPendingTimer: Bool {
+    queue.sync {
+      pendingFlushItem != nil || batcher.nextDeadlineMs() != nil
     }
   }
 

@@ -328,3 +328,72 @@ fn a_saturated_deadline_can_still_be_drained() {
     assert_eq!(b.flush_due(u64::MAX)[0].frames, [TEXT]);
     assert_eq!(b.next_deadline_ms(), None);
 }
+
+#[test]
+fn fleet_bypass_on_oversized_or_malformed_frame_resets_projector_so_restore_is_never_suppressed() {
+    let h = FleetProjectorHandle::new();
+    let summary_a = json!({
+        "type": "fleet_summary",
+        "subId": "sub-1",
+        "seq": 1,
+        "machines": [machine(1)]
+    })
+    .to_string();
+    assert!(h.apply_frame_json(summary_a).handled);
+
+    // Oversized delta B (> 4 MiB) is forwarded unhandled to JS and MUST reset local state.
+    let huge_b = json!({
+        "type": "fleet_delta",
+        "subId": "sub-1",
+        "seq": 2,
+        "updated": [machine(1)],
+        "padding": "x".repeat(MAX_FLEET_FRAME_JSON_BYTES + 64)
+    })
+    .to_string();
+    let bypass = h.apply_frame_json(huge_b);
+    assert!(!bypass.handled && !bypass.suppressed && bypass.filtered_json.is_none());
+
+    // Subsequent delta restoring state A MUST NOT be suppressed against pre-bypass state A.
+    let restore_a = json!({
+        "type": "fleet_delta",
+        "subId": "sub-1",
+        "seq": 3,
+        "updated": [machine(1)]
+    })
+    .to_string();
+    let after_bypass = h.apply_frame_json(restore_a.clone());
+    assert!(after_bypass.handled);
+    assert!(!after_bypass.suppressed);
+    assert_eq!(after_bypass.filtered_json, Some(restore_a));
+}
+
+#[test]
+fn filtered_fleet_delta_preserves_leading_type_and_handles_escaped_type() {
+    let h = FleetProjectorHandle::new();
+    let summary = r#"{"type":"fleet_summary","subId":"sub-1","machines":[{"machine":{"nodeId":"n1","name":"A"},"state":"online","running":1},{"machine":{"nodeId":"n2","name":"B"},"state":"online","running":0}]}"#;
+    assert!(h.apply_frame_json(summary.into()).handled);
+
+    // Escaped \u0066leet_delta with unchanged machine is decoded by serde_json and suppressed.
+    let escaped_hb = r#"{"type":"\u0066leet_delta","subId":"sub-1","updated":[{"machine":{"nodeId":"n1","name":"A"},"state":"online","running":1,"lastSeenAt":"2026-12-17T01:00:00Z"}]}"#;
+    let escaped_out = h.apply_frame_json(escaped_hb.into());
+    assert!(escaped_out.handled && escaped_out.suppressed);
+
+    // Partial update of 2 machines (only n2 changed) keeps "type" key intact and filters n1 out.
+    let partial = r#"{"type":"fleet_delta","subId":"sub-1","updated":[{"machine":{"nodeId":"n1","name":"A"},"state":"online","running":1},{"machine":{"nodeId":"n2","name":"B"},"state":"online","running":5}]}"#;
+    let out = h.apply_frame_json(partial.into());
+    assert!(out.handled && !out.suppressed && out.changed_count == 1);
+    let filtered = out.filtered_json.unwrap();
+    assert!(filtered.contains("\"n2\"") && !filtered.contains("\"n1\""));
+}
+
+#[test]
+fn fleet_projector_fails_open_above_max_tracked_machines() {
+    let h = FleetProjectorHandle::new();
+    let many: Vec<_> = (0..1030)
+        .map(|i| json!({"machine": {"nodeId": format!("m-{i}"), "name": format!("M{i}")}, "state": "online"}))
+        .collect();
+    let summary = json!({"type": "fleet_summary", "machines": many}).to_string();
+    let out = h.apply_frame_json(summary);
+    assert!(!out.handled && !out.suppressed && out.filtered_json.is_none());
+    assert_eq!(h.stats().machines_tracked, 0);
+}

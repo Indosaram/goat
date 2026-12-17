@@ -32,13 +32,18 @@ internal class GoatPenFramePipeline(
   private var scheduler: ScheduledExecutorService? = null
   private var pendingFlush: ScheduledFuture<*>? = null
   private var scheduledDeadlineMs: ULong? = null
+  private var timerToken: Long = 0L
   private var fleetFramesSuppressed: Long = 0L
   private var destroyed = false
 
   fun enqueueText(socketId: String, generation: ULong, text: String) {
     synchronized(lock) {
       if (destroyed) return
-      val outbound = if (text.contains("\"fleet_delta\"") || text.contains("\"fleet_summary\"")) {
+      val mayBeFleet =
+        text.contains("\"fleet_delta\"") ||
+        text.contains("\"fleet_summary\"") ||
+        (text.contains("\\u") && (text.contains("\"type\"") || text.contains("\\u0074")))
+      val outbound = if (mayBeFleet) {
         val projector = projectorLocked(projectorKey(socketId, generation))
         val outcome = projector.applyFrameJson(text)
         if (outcome.handled && outcome.suppressed) {
@@ -60,6 +65,18 @@ internal class GoatPenFramePipeline(
     }
   }
 
+  /** Flushes buffered text for `(socketId, generation)` before binary delivery to preserve order. */
+  fun flushSocket(socketId: String, generation: ULong) {
+    synchronized(lock) {
+      if (destroyed) return
+      val batch = batcher.flushSocket(socketId, generation)
+      if (batch != null && batch.frames.isNotEmpty()) {
+        emitBatch(batch.socketId, batch.generation, batch.frames)
+      }
+      syncTimerLocked(nowMs())
+    }
+  }
+
   fun finishSocket(socketId: String, generation: ULong, onClosed: () -> Unit) {
     synchronized(lock) {
       fleetProjectors.remove(projectorKey(socketId, generation))?.close()
@@ -68,10 +85,9 @@ internal class GoatPenFramePipeline(
         if (tail != null && tail.frames.isNotEmpty()) {
           emitBatch(tail.socketId, tail.generation, tail.frames)
         }
-      } else {
-        batcher.dropSocket(socketId, generation)
+        syncTimerLocked(nowMs())
       }
-      syncTimerLocked(nowMs())
+      // When already destroyed, never touch closed UniFFI handles; still deliver terminal close.
       onClosed()
     }
   }
@@ -90,6 +106,16 @@ internal class GoatPenFramePipeline(
   }
 
   fun stats(): Map<String, Double> = synchronized(lock) {
+    if (destroyed) {
+      return mapOf(
+        "framesIn" to 0.0,
+        "batchesOut" to 0.0,
+        "barrierFlushes" to 0.0,
+        "sizeFlushes" to 0.0,
+        "windowFlushes" to 0.0,
+        "fleetFramesSuppressed" to fleetFramesSuppressed.toDouble(),
+      )
+    }
     val s = batcher.stats()
     mapOf(
       "framesIn" to s.framesIn.toDouble(),
@@ -130,6 +156,7 @@ internal class GoatPenFramePipeline(
   }
 
   private fun cancelTimerLocked() {
+    timerToken += 1L
     pendingFlush?.cancel(false)
     pendingFlush = null
     scheduledDeadlineMs = null
@@ -155,19 +182,20 @@ internal class GoatPenFramePipeline(
     }
     cancelTimerLocked()
     scheduledDeadlineMs = deadline
+    val token = timerToken
     val delayMs = if (deadline > now) (deadline - now).toLong().coerceAtLeast(1L) else 1L
     pendingFlush = ensureSchedulerLocked().schedule(
-      { onTimerFired() },
+      { onTimerFired(token) },
       delayMs,
       TimeUnit.MILLISECONDS,
     )
   }
 
-  private fun onTimerFired() {
+  private fun onTimerFired(token: Long) {
     synchronized(lock) {
+      if (destroyed || token != timerToken) return
       pendingFlush = null
       scheduledDeadlineMs = null
-      if (destroyed) return
       val now = nowMs()
       val due = batcher.flushDue(now)
       for (batch in due) {

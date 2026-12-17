@@ -123,7 +123,7 @@ swiftc -swift-version 6 -parse-as-library \
   "$module_dir/../goat-native-controls/ios/NativeSuspension.swift" "$module_dir/ios/GoatConversationCacheHost.swift" \
   "$module_dir/../goat-thread-feed/ios/FeedModel.swift" "$module_dir/../goat-thread-feed/ios/FeedPolicies.swift" \
   "$module_dir/ios/GoatFeedReducerBridge.swift" "$module_dir/ios/GoatBoardBridge.swift" \
-  "$module_dir/ios/GoatFleetBridge.swift" "$module_dir/ios/GoatPenFramePipeline.swift" \
+  "$module_dir/ios/GoatPenFramePipeline.swift" \
   "$module_dir/ios/tests/SmokeMain.swift" "$module_dir/ios/tests/ConversationCacheSmoke.swift" \
   "$module_dir/ios/tests/FeedReducerConformanceSmoke.swift" "$module_dir/ios/tests/BoardSmoke.swift" \
   "$module_dir/ios/tests/Wave2Smoke.swift" \

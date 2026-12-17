@@ -127,28 +127,35 @@ extension SmokeMain {
     let tailOrder = Array(capture.snapshotOrder().dropFirst(orderBeforeClose))
     expect(tailOrder == ["batch:1", "batch:1", "close:s-tail"], "tail batch flushed before close: \(tailOrder)")
 
-    // NativeSuspension background entry flushes pending frames and reports quiescent.
+    // Binary ordering: flushSocket delivers buffered text strictly before a binary frame can emit.
+    clock.advance(100)
+    let beforeBin = capture.batchCount()
+    pipeline.enqueueText(socketId: "s-bin", generation: 4, text: "{\"type\":\"card_changed\",\"id\":20}")
+    pipeline.enqueueText(socketId: "s-bin", generation: 4, text: "{\"type\":\"card_changed\",\"id\":21}")
+    expect(capture.batchCount() == beforeBin + 1, "second text frame buffered before flushSocket")
+    pipeline.flushSocket(socketId: "s-bin", generation: 4)
+    expect(capture.batchCount() == beforeBin + 2, "flushSocket emitted buffered text before binary")
+
+    // Escaped \u0066leet_delta does not bypass the fleet projector prefilter.
+    clock.advance(100)
+    let beforeEsc = capture.batchCount()
+    let escapedHb = "{\"type\":\"\\u0066leet_delta\",\"subId\":\"sub-f\",\"seq\":101,\"updated\":[\(machineJson(0, running: 1, lastSeen: "2026-12-17T00:09:00Z"))]}"
+    pipeline.enqueueText(socketId: "s-hub", generation: 1, text: escapedHb)
+    pipeline.flushAllNow()
+    expect(capture.batchCount() == beforeEsc, "escaped heartbeat fleet_delta suppressed")
+
+    // NativeSuspension background entry flushes pending frames, stays quiescent, and never re-arms timers in background.
     clock.advance(100)
     pipeline.enqueueText(socketId: "s-bg", generation: 3, text: "{\"type\":\"card_changed\",\"id\":10}")
     pipeline.enqueueText(socketId: "s-bg", generation: 3, text: "{\"type\":\"card_changed\",\"id\":11}")
-    expect(!pipeline.isQuiescent, "pending timer makes pipeline non-quiescent")
+    expect(pipeline.hasPendingTimer, "pending timer armed while foregrounded")
     pipeline.didEnterBackground()
-    expect(pipeline.isQuiescent, "didEnterBackground flushed pending frames and cancelled timer")
+    expect(!pipeline.hasPendingTimer && pipeline.isQuiescent, "didEnterBackground flushed pending frames and cancelled timer")
+    pipeline.enqueueText(socketId: "s-bg", generation: 3, text: "{\"type\":\"card_changed\",\"id\":12}")
+    expect(!pipeline.hasPendingTimer && pipeline.isQuiescent, "background enqueue never re-arms delayed timer")
+    pipeline.didBecomeActive()
 
     pipeline.destroy()
     expect(suspension.participantCount == 0, "destroy unregistered from NativeSuspension")
-
-    // 2. Direct GoatFleetBridge API smoke check.
-    let fleetBridge = GoatFleetBridge()
-    let r1 = fleetBridge.applyFleetFrame(scopeId: "env-1", frameJson: summaryFrame)
-    expect(r1["handled"] as? Bool == true && r1["suppressed"] as? Bool == false, "GoatFleetBridge summary applied")
-    let r2 = fleetBridge.applyFleetFrame(
-      scopeId: "env-1",
-      frameJson: "{\"type\":\"fleet_delta\",\"subId\":\"sub-f\",\"seq\":2,\"updated\":[\(machineJson(0, running: 1, lastSeen: "2026-12-17T00:05:00Z"))]}"
-    )
-    expect(r2["handled"] as? Bool == true && r2["suppressed"] as? Bool == true, "GoatFleetBridge suppressed heartbeat")
-    expect(fleetBridge.fleetStats(scopeId: "env-1")?["framesSuppressed"] == 1, "GoatFleetBridge stats count")
-    expect(fleetBridge.resetFleet(scopeId: "env-1") == true, "GoatFleetBridge reset")
-    fleetBridge.destroy()
   }
 }
